@@ -6,6 +6,7 @@ import { SelectionProxyHandler } from '~/selection-proxy.ts';
 import type { ColumnsSelection, SQL } from '~/sql/sql.ts';
 import { getTableColumns } from '~/utils.ts';
 import type { ClickHouseColumnBuilderBase } from './columns/common.ts';
+import type { ClickHouseColumn } from './columns/common.ts';
 import type { ClickHouseEngine } from './engine.ts';
 import { QueryBuilder } from './query-builders/query-builder.ts';
 import { clickhouseTable } from './table.ts';
@@ -17,6 +18,12 @@ export interface ViewBuilderConfig {
 	materialized?: boolean;
 	engine?: ClickHouseEngine;
 	to?: ClickHouseTable;
+	orderBy?: (ClickHouseColumn | SQL)[];
+	partitionBy?: (ClickHouseColumn | SQL)[];
+	primaryKey?: (ClickHouseColumn | SQL)[];
+	sampleBy?: (ClickHouseColumn | SQL)[];
+	ttl?: SQL;
+	settings?: Record<string, string | number>;
 }
 
 export class ViewBuilderCore<TConfig extends { name: string; columns?: unknown }> {
@@ -46,6 +53,36 @@ export class ViewBuilderCore<TConfig extends { name: string; columns?: unknown }
 
 	to(table: ClickHouseTable): this {
 		this.config.to = table;
+		return this;
+	}
+
+	orderBy(...columns: (ClickHouseColumn | SQL)[]): this {
+		this.config.orderBy = [...(this.config.orderBy ?? []), ...columns];
+		return this;
+	}
+
+	partitionBy(...columns: (ClickHouseColumn | SQL)[]): this {
+		this.config.partitionBy = [...(this.config.partitionBy ?? []), ...columns];
+		return this;
+	}
+
+	primaryKey(...columns: (ClickHouseColumn | SQL)[]): this {
+		this.config.primaryKey = [...(this.config.primaryKey ?? []), ...columns];
+		return this;
+	}
+
+	sampleBy(...columns: (ClickHouseColumn | SQL)[]): this {
+		this.config.sampleBy = [...(this.config.sampleBy ?? []), ...columns];
+		return this;
+	}
+
+	ttl(ttl: SQL): this {
+		this.config.ttl = ttl;
+		return this;
+	}
+
+	settings(settings: Record<string, string | number>): this {
+		this.config.settings = { ...(this.config.settings ?? {}), ...settings };
 		return this;
 	}
 }

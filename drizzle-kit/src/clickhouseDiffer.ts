@@ -57,7 +57,15 @@ const createViewSql = (view: ClickHouseView): string => {
 	const engine = view.materialized && view.engine
 		? ` ENGINE = ${view.engine}${view.engineArgs?.length ? `(${view.engineArgs.join(', ')})` : '()'}`
 		: '';
-	return `CREATE ${materialized}VIEW ${quote(view.name)}${to}${engine} AS ${view.definition ?? 'select 1'};`;
+	const partitionBy = view.partitionBy?.length ? ` PARTITION BY (${view.partitionBy.join(', ')})` : '';
+	const orderBy = view.orderBy?.length ? ` ORDER BY (${view.orderBy.join(', ')})` : '';
+	const primaryKey = view.primaryKey?.length ? ` PRIMARY KEY (${view.primaryKey.join(', ')})` : '';
+	const sampleBy = view.sampleBy?.length ? ` SAMPLE BY (${view.sampleBy.join(', ')})` : '';
+	const ttl = view.ttl ? ` TTL ${view.ttl}` : '';
+	const settings = view.settings && Object.keys(view.settings).length > 0
+		? ` SETTINGS ${Object.entries(view.settings).map(([key, value]) => `${key} = ${value}`).join(', ')}`
+		: '';
+	return `CREATE ${materialized}VIEW ${quote(view.name)}${to}${engine}${partitionBy}${orderBy}${primaryKey}${sampleBy}${ttl}${settings} AS ${view.definition ?? 'select 1'};`;
 };
 
 const dropViewSql = (view: ClickHouseView): string =>

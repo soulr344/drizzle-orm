@@ -152,11 +152,15 @@ describe('clickhouse core', () => {
 	test('materialized view config', () => {
 		const mv = clickhouseMaterializedView('mv_daily')
 			.engine(mergeTree())
+			.orderBy(users.id)
+			.partitionBy(users.createdAt)
 			.to(users)
 			.as((qb) => qb.select({ id: users.id }).from(users));
 		const config = getViewConfig(mv);
 		expect(config.materialized).toBe(true);
 		expect(config.engine?.name).toBe('MergeTree');
+		expect(config.orderBy?.length).toBe(1);
+		expect(config.partitionBy?.length).toBe(1);
 		expect(config.to && getTableName(config.to)).toBe('users');
 	});
 

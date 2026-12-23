@@ -89,10 +89,14 @@ Materialized views use `clickhouseMaterializedView`, with optional engine and ta
 ```typescript
 export const dailyStats = clickhouseMaterializedView('daily_stats')
   .engine(mergeTree())
+  .orderBy(users.id)
+  .partitionBy(users.createdAt)
   .as((qb) =>
     qb.select({ day: sql`toDate(${users.createdAt})`, total: sql<number>`count()` }).from(users)
   );
 ```
+
+The view builder also supports `.to(table)`, `.primaryKey(...)`, `.sampleBy(...)`, `.ttl(expr)` and `.settings({ ... })`, all of which are serialized by `drizzle-kit`.
 
 Existing views (for example, ones created outside Drizzle) can be described manually:
 

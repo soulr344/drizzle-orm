@@ -78,6 +78,14 @@ export const generateClickHouseSnapshot = (
 				typeof arg === 'string' || typeof arg === 'number' ? String(arg) : exprToString(arg as any)
 			),
 			to: config.to === undefined ? undefined : getTableName(config.to),
+			orderBy: config.orderBy?.map(exprToString),
+			partitionBy: config.partitionBy?.map(exprToString),
+			primaryKey: config.primaryKey?.map(exprToString),
+			sampleBy: config.sampleBy?.map(exprToString),
+			ttl: config.ttl === undefined ? undefined : exprToString(config.ttl),
+			settings: config.settings === undefined
+				? undefined
+				: Object.fromEntries(Object.entries(config.settings).map(([key, value]) => [key, String(value)])),
 		};
 	}
 
