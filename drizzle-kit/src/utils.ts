@@ -7,6 +7,7 @@ import type { NamedWithSchema } from './cli/commands/migrate';
 import { info } from './cli/views';
 import { assertUnreachable, snapshotVersion } from './global';
 import type { Dialect } from './schemaValidator';
+import { backwardCompatibleClickHouseSchema } from './serializer/clickhouseSchema';
 import { backwardCompatibleGelSchema } from './serializer/gelSchema';
 import { backwardCompatibleMysqlSchema } from './serializer/mysqlSchema';
 import { backwardCompatiblePgSchema } from './serializer/pgSchema';
@@ -126,6 +127,8 @@ const validatorForDialect = (dialect: Dialect) => {
 			return { validator: backwardCompatibleSingleStoreSchema, version: 1 };
 		case 'gel':
 			return { validator: backwardCompatibleGelSchema, version: 1 };
+		case 'clickhouse':
+			return { validator: backwardCompatibleClickHouseSchema, version: 1 };
 	}
 };
 

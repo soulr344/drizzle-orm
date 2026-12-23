@@ -49,6 +49,7 @@
 		"tsx": "^4.21.0"
 	},
 	"devDependencies": {
+		"@clickhouse/client": "^1.11.2",
 		"@arethetypeswrong/cli": "^0.15.3",
 		"@aws-sdk/client-rds-data": "^3.556.0",
 		"@cloudflare/workers-types": "^4.20230518.0",

@@ -50,6 +50,8 @@ import {
 	singlestoreSchema,
 	squashSingleStoreScheme,
 } from './serializer/singlestoreSchema';
+import { ClickHouseSchema as ClickHouseSchemaKit, clickhouseSchema } from './serializer/clickhouseSchema';
+import { applyClickHouseSnapshotsDiff } from './clickhouseDiffer';
 import { generateSingleStoreSnapshot } from './serializer/singlestoreSerializer';
 import { SQLiteSchema as SQLiteSchemaKit, sqliteSchema, squashSqliteScheme } from './serializer/sqliteSchema';
 import { generateSqliteSnapshot } from './serializer/sqliteSerializer';
@@ -60,6 +62,40 @@ export type DrizzleSnapshotJSON = PgSchemaKit;
 export type DrizzleSQLiteSnapshotJSON = SQLiteSchemaKit;
 export type DrizzleMySQLSnapshotJSON = MySQLSchemaKit;
 export type DrizzleSingleStoreSnapshotJSON = SingleStoreSchemaKit;
+export type DrizzleClickHouseSnapshotJSON = ClickHouseSchemaKit;
+
+export const generateClickHouseDrizzleJson = async (
+	imports: Record<string, unknown>,
+	prevId?: string,
+	casing?: CasingType,
+): Promise<ClickHouseSchemaKit> => {
+	const { prepareFromExports } = await import('./serializer/clickhouseImports');
+	const { generateClickHouseSnapshot } = await import('./serializer/clickhouseSerializer');
+
+	const prepared = prepareFromExports(imports);
+
+	const id = randomUUID();
+
+	const snapshot = generateClickHouseSnapshot(prepared.tables, casing);
+
+	return {
+		...snapshot,
+		id,
+		prevId: prevId ?? originUUID,
+	};
+};
+
+export const generateClickHouseMigration = async (
+	prev: DrizzleClickHouseSnapshotJSON,
+	cur: DrizzleClickHouseSnapshotJSON,
+) => {
+	const validatedPrev = clickhouseSchema.parse(prev);
+	const validatedCur = clickhouseSchema.parse(cur);
+
+	const { sqlStatements } = applyClickHouseSnapshotsDiff(validatedPrev, validatedCur);
+
+	return sqlStatements;
+};
 
 export const generateDrizzleJson = (
 	imports: Record<string, unknown>,

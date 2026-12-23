@@ -7,6 +7,7 @@ import { error } from '../cli/views';
 import type { MySqlSchemaInternal } from './mysqlSchema';
 import type { PgSchemaInternal } from './pgSchema';
 import { SingleStoreSchemaInternal } from './singlestoreSchema';
+import { ClickHouseSchemaInternal } from './clickhouseSchema';
 import type { SQLiteSchemaInternal } from './sqliteSchema';
 
 export const serializeMySql = async (
@@ -70,8 +71,23 @@ export const serializeSingleStore = async (
 	return generateSingleStoreSnapshot(tables, /* views, */ casing);
 };
 
-export const prepareFilenames = (path: string | string[]) => {
-	if (typeof path === 'string') {
+export const serializeClickHouse = async (
+	path: string | string[],
+	casing: CasingType | undefined,
+): Promise<ClickHouseSchemaInternal> => {
+	const filenames = prepareFilenames(path);
+
+	console.log(chalk.gray(`Reading schema files:\n${filenames.join('\n')}\n`));
+
+	const { prepareFromClickHouseImports } = await import('./clickhouseImports');
+	const { generateClickHouseSnapshot } = await import('./clickhouseSerializer');
+
+	const { tables } = await prepareFromClickHouseImports(filenames);
+
+	return generateClickHouseSnapshot(tables, casing);
+};
+
+export const prepareFilenames = (path: string | string[]) => {	if (typeof path === 'string') {
 		path = [path];
 	}
 	const prefix = process.env.TEST_CONFIG_PATH_PREFIX || '';

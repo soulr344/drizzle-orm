@@ -1,5 +1,6 @@
 import fs from 'fs';
 import {
+	prepareClickHouseMigrationSnapshot,
 	prepareMySqlDbPushSnapshot,
 	prepareMySqlMigrationSnapshot,
 	preparePgDbPushSnapshot,
@@ -13,7 +14,9 @@ import {
 import chalk from 'chalk';
 import { render } from 'hanji';
 import path, { join } from 'path';
+import { clickhouseSchema } from 'src/serializer/clickhouseSchema';
 import { SingleStoreSchema, singlestoreSchema, squashSingleStoreScheme } from 'src/serializer/singlestoreSchema';
+import { applyClickHouseSnapshotsDiff } from '../../clickhouseDiffer';
 import { TypeOf } from 'zod';
 import type { CommonSchema } from '../../schemaValidator';
 import { MySqlSchema, mysqlSchema, squashMysqlScheme, ViewSquashed } from '../../serializer/mysqlSchema';
@@ -671,6 +674,55 @@ export const prepareSingleStorePush = async (
 	} catch (e) {
 		console.error(e);
 		process.exit(1);
+	}
+};
+
+export const prepareAndMigrateClickHouse = async (config: GenerateConfig) => {
+	const outFolder = config.out;
+	const schemaPath = config.schema;
+	const casing = config.casing;
+
+	try {
+		assertV1OutFolder(outFolder);
+
+		const { snapshots, journal } = prepareMigrationFolder(outFolder, 'clickhouse');
+		const { prev, cur, custom } = await prepareClickHouseMigrationSnapshot(
+			snapshots,
+			schemaPath,
+			casing,
+		);
+
+		const validatedPrev = clickhouseSchema.parse(prev);
+		const validatedCur = clickhouseSchema.parse(cur);
+
+		if (config.custom) {
+			writeResult({
+				cur: custom,
+				sqlStatements: [],
+				journal,
+				outFolder,
+				name: config.name,
+				breakpoints: config.breakpoints,
+				type: 'custom',
+				prefixMode: config.prefix,
+			});
+			return;
+		}
+
+		const { sqlStatements, _meta } = applyClickHouseSnapshotsDiff(validatedPrev, validatedCur);
+
+		writeResult({
+			cur,
+			sqlStatements,
+			journal,
+			_meta,
+			outFolder,
+			name: config.name,
+			breakpoints: config.breakpoints,
+			prefixMode: config.prefix,
+		});
+	} catch (e) {
+		console.error(e);
 	}
 };
 

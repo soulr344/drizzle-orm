@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto';
 import fs from 'fs';
 import { CasingType } from './cli/validations/common';
-import { serializeMySql, serializePg, serializeSingleStore, serializeSQLite } from './serializer';
+import { serializeClickHouse, serializeMySql, serializePg, serializeSingleStore, serializeSQLite } from './serializer';
+import { dryClickHouse, ClickHouseSchema, clickhouseSchema } from './serializer/clickhouseSchema';
 import { dryMySql, MySqlSchema, mysqlSchema } from './serializer/mysqlSchema';
 import { dryPg, PgSchema, pgSchema } from './serializer/pgSchema';
 import { drySingleStore, SingleStoreSchema, singlestoreSchema } from './serializer/singlestoreSchema';
@@ -134,8 +135,34 @@ export const prepareSingleStoreMigrationSnapshot = async (
 	return { prev: prevSnapshot, cur: result, custom };
 };
 
-export const prepareSqliteMigrationSnapshot = async (
-	snapshots: string[],
+export const prepareClickHouseMigrationSnapshot = async (
+	migrationFolders: string[],
+	schemaPath: string | string[],
+	casing: CasingType | undefined,
+): Promise<{ prev: ClickHouseSchema; cur: ClickHouseSchema; custom: ClickHouseSchema }> => {
+	const prevSnapshot = clickhouseSchema.parse(
+		preparePrevSnapshot(migrationFolders, dryClickHouse),
+	);
+	const serialized = await serializeClickHouse(schemaPath, casing);
+
+	const id = randomUUID();
+	const idPrev = prevSnapshot.id;
+
+	const { version, dialect, ...rest } = serialized;
+	const result: ClickHouseSchema = { version, dialect, id, prevId: idPrev, ...rest };
+
+	const { id: _ignoredId, prevId: _ignoredPrevId, ...prevRest } = prevSnapshot;
+
+	const custom: ClickHouseSchema = {
+		id,
+		prevId: idPrev,
+		...prevRest,
+	};
+
+	return { prev: prevSnapshot, cur: result, custom };
+};
+
+export const prepareSqliteMigrationSnapshot = async (	snapshots: string[],
 	schemaPath: string | string[],
 	casing: CasingType | undefined,
 ): Promise<{ prev: SQLiteSchema; cur: SQLiteSchema; custom: SQLiteSchema }> => {

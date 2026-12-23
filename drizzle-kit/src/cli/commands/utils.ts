@@ -25,6 +25,7 @@ import {
 	printConfigConnectionIssues as printIssuesSingleStore,
 	singlestoreCredentials,
 } from '../validations/singlestore';
+import { clickhouseCredentials, printIssuesClickHouse } from '../validations/clickhouse';
 import type { SqliteCredentials } from '../validations/sqlite';
 import { printConfigConnectionIssues as printIssuesSqlite, sqliteCredentials } from '../validations/sqlite';
 import { studioCliParams, studioConfig } from '../validations/studio';
@@ -456,6 +457,9 @@ export const preparePushConfig = async (
 		process.exit(1);
 	}
 
+	if (config.dialect === 'clickhouse') {
+		throw new Error("The 'clickhouse' dialect is not supported by this command yet");
+	}
 	assertUnreachable(config.dialect);
 };
 
@@ -655,6 +659,9 @@ export const preparePullConfig = async (
 		};
 	}
 
+	if (dialect === 'clickhouse') {
+		throw new Error("The 'clickhouse' dialect is not supported by this command yet");
+	}
 	assertUnreachable(dialect);
 };
 
@@ -771,6 +778,9 @@ export const prepareStudioConfig = async (options: Record<string, unknown>) => {
 		process.exit(1);
 	}
 
+	if (dialect === 'clickhouse') {
+		throw new Error("The 'clickhouse' dialect is not supported by this command yet");
+	}
 	assertUnreachable(dialect);
 };
 
@@ -872,6 +882,22 @@ export const prepareMigrateConfig = async (configPath: string | undefined) => {
 		};
 	}
 
+	if (dialect === 'clickhouse') {
+		const parsed = clickhouseCredentials.safeParse(flattened);
+		if (!parsed.success) {
+			printIssuesClickHouse(flattened as Record<string, unknown>);
+			process.exit(1);
+		}
+		const credentials = parsed.data;
+		return {
+			dialect,
+			out,
+			credentials,
+			schema,
+			table,
+		};
+	}
+
 	if (dialect === 'gel') {
 		console.log(
 			error(
@@ -881,6 +907,9 @@ export const prepareMigrateConfig = async (configPath: string | undefined) => {
 		process.exit(1);
 	}
 
+	if (dialect === 'clickhouse') {
+		throw new Error("The 'clickhouse' dialect is not supported by this command yet");
+	}
 	assertUnreachable(dialect);
 };
 

@@ -23,6 +23,7 @@ import type { MysqlCredentials } from './validations/mysql';
 import { withStyle } from './validations/outputs';
 import type { PostgresCredentials } from './validations/postgres';
 import { SingleStoreCredentials } from './validations/singlestore';
+import { ClickHouseCredentials } from './validations/clickhouse';
 import type { SqliteCredentials } from './validations/sqlite';
 
 export const preparePostgresDB = async (
@@ -713,6 +714,77 @@ export const connectToSingleStore = async (
 		"To connect to SingleStore database - please install 'mysql2' driver",
 	);
 	process.exit(1);
+};
+
+const parseClickHouseCredentials = (credentials: ClickHouseCredentials) => {
+	if ('url' in credentials) {
+		return { url: credentials.url };
+	}
+
+	const host = credentials.host.includes('://') ? credentials.host : `http://${credentials.host}`;
+	const hostWithProtocol = credentials.ssl ? host.replace(/^http:\/\//, 'https://') : host;
+
+	return {
+		host: credentials.port ? `${hostWithProtocol}:${credentials.port}` : hostWithProtocol,
+		username: credentials.user,
+		password: credentials.password,
+		database: credentials.database,
+	};
+};
+
+export const connectToClickHouse = async (
+	it: ClickHouseCredentials,
+): Promise<{
+	db: DB;
+	packageName: '@clickhouse/client';
+	proxy: Proxy;
+	transactionProxy: TransactionProxy;
+	database: string;
+	migrate: (config: MigrationConfig) => Promise<void>;
+}> => {
+	const { createClient } = await import('@clickhouse/client');
+	const { drizzle } = await import('drizzle-orm/clickhouse');
+	const { migrate } = await import('drizzle-orm/clickhouse/migrator');
+
+	const client = createClient(parseClickHouseCredentials(it));
+
+	const db = drizzle(client);
+	const migrateFn = async (config: MigrationConfig) => {
+		return migrate(db, config);
+	};
+
+	const database = 'database' in it && it.database ? it.database : 'default';
+
+	const query: DB['query'] = async <T>(sql: string): Promise<T[]> => {
+		const resultSet = await client.query({ query: sql, format: 'JSONEachRow' });
+		return await resultSet.json() as T[];
+	};
+
+	const proxy: Proxy = async (params: ProxyParams) => {
+		const resultSet = await client.query({ query: params.sql, format: 'JSONEachRow' });
+		return await resultSet.json() as any[];
+	};
+
+	const transactionProxy: TransactionProxy = async (queries) => {
+		const results: any[] = [];
+		for (const query of queries) {
+			try {
+				results.push(await client.exec({ query: query.sql }));
+			} catch (e) {
+				results.push(e as Error);
+			}
+		}
+		return results;
+	};
+
+	return {
+		db: { query },
+		packageName: '@clickhouse/client',
+		proxy,
+		transactionProxy,
+		database,
+		migrate: migrateFn,
+	};
 };
 
 const parseMysqlCredentials = (credentials: MysqlCredentials) => {

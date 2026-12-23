@@ -230,6 +230,21 @@ export type Config =
 				};
 		}
 		| {
+			dialect: Verify<Dialect, 'clickhouse'>;
+			dbCredentials:
+				| {
+					host: string;
+					port?: number;
+					user?: string;
+					password?: string;
+					database?: string;
+					ssl?: boolean;
+				}
+				| {
+					url: string;
+				};
+		}
+		| {
 			dialect: Verify<Dialect, 'gel'>;
 			dbCredentials?:
 				& {

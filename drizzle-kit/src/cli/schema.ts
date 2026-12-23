@@ -81,6 +81,7 @@ export const generate = command({
 		// const parsed = cliConfigGenerate.parse(opts);
 
 		const {
+			prepareAndMigrateClickHouse,
 			prepareAndMigratePg,
 			prepareAndMigrateMysql,
 			prepareAndMigrateSqlite,
@@ -99,6 +100,8 @@ export const generate = command({
 			await prepareAndMigrateLibSQL(opts);
 		} else if (dialect === 'singlestore') {
 			await prepareAndMigrateSingleStore(opts);
+		} else if (dialect === 'clickhouse') {
+			await prepareAndMigrateClickHouse(opts);
 		} else if (dialect === 'gel') {
 			console.log(
 				error(
@@ -177,6 +180,16 @@ export const migrate = command({
 						migrationsFolder: out,
 						migrationsTable: table,
 						migrationsSchema: schema,
+					}),
+				);
+			} else if (dialect === 'clickhouse') {
+				const { connectToClickHouse } = await import('./connections');
+				const { migrate } = await connectToClickHouse(credentials);
+				await renderWithTask(
+					new MigrateProgress(),
+					migrate({
+						migrationsFolder: out,
+						migrationsTable: table,
 					}),
 				);
 			} else if (dialect === 'sqlite') {
@@ -842,6 +855,13 @@ export const exportRaw = command({
 			await prepareAndExportLibSQL(opts);
 		} else if (dialect === 'singlestore') {
 			await prepareAndExportSinglestore(opts);
+		} else if (dialect === 'clickhouse') {
+			console.log(
+				error(
+					`You can't use 'export' command with ClickHouse dialect yet`,
+				),
+			);
+			process.exit(1);
 		} else if (dialect === 'gel') {
 			console.log(
 				error(
