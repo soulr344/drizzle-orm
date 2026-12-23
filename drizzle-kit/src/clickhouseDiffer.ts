@@ -1,4 +1,4 @@
-import type { ClickHouseSchema, ClickHouseTable } from './serializer/clickhouseSchema';
+import type { ClickHouseSchema, ClickHouseTable, ClickHouseView } from './serializer/clickhouseSchema';
 
 const quote = (name: string): string => `\`${name.replace(/`/g, '``')}\``;
 
@@ -51,6 +51,18 @@ export const createTableSql = (table: ClickHouseTable): string => {
 	return parts.join('\n') + ';';
 };
 
+const createViewSql = (view: ClickHouseView): string => {
+	const materialized = view.materialized ? 'MATERIALIZED ' : '';
+	const to = view.materialized && view.to ? ` TO ${quote(view.to)}` : '';
+	const engine = view.materialized && view.engine
+		? ` ENGINE = ${view.engine}${view.engineArgs?.length ? `(${view.engineArgs.join(', ')})` : '()'}`
+		: '';
+	return `CREATE ${materialized}VIEW ${quote(view.name)}${to}${engine} AS ${view.definition ?? 'select 1'};`;
+};
+
+const dropViewSql = (view: ClickHouseView): string =>
+	`DROP ${view.materialized ? 'TABLE' : 'VIEW'} IF EXISTS ${quote(view.name)};`;
+
 export const applyClickHouseSnapshotsDiff = (
 	prev: ClickHouseSchema,
 	cur: ClickHouseSchema,
@@ -60,6 +72,12 @@ export const applyClickHouseSnapshotsDiff = (
 } => {
 	const sqlStatements: string[] = [];
 	const _meta: ClickHouseSchema['_meta'] = { tables: {}, columns: {} };
+
+	for (const [key, prevView] of Object.entries(prev.views)) {
+		if (!cur.views[key] && !prevView.existing) {
+			sqlStatements.push(dropViewSql(prevView));
+		}
+	}
 
 	for (const [key, curTable] of Object.entries(cur.tables)) {
 		const prevTable = prev.tables[key];
@@ -99,6 +117,25 @@ export const applyClickHouseSnapshotsDiff = (
 		if (!cur.tables[key]) {
 			sqlStatements.push(`DROP TABLE ${quote(prevTable.name)};`);
 		}
+	}
+
+	for (const [key, curView] of Object.entries(cur.views)) {
+		if (curView.existing) {
+			continue;
+		}
+		const prevView = prev.views[key];
+		if (prevView && !prevView.existing) {
+			const unchanged = prevView.definition === curView.definition
+				&& prevView.materialized === curView.materialized
+				&& prevView.engine === curView.engine
+				&& JSON.stringify(prevView.engineArgs) === JSON.stringify(curView.engineArgs)
+				&& prevView.to === curView.to;
+			if (unchanged) {
+				continue;
+			}
+			sqlStatements.push(dropViewSql(prevView));
+		}
+		sqlStatements.push(createViewSql(curView));
 	}
 
 	return { sqlStatements, _meta };

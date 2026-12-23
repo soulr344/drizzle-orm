@@ -82,9 +82,9 @@ export const serializeClickHouse = async (
 	const { prepareFromClickHouseImports } = await import('./clickhouseImports');
 	const { generateClickHouseSnapshot } = await import('./clickhouseSerializer');
 
-	const { tables } = await prepareFromClickHouseImports(filenames);
+	const { tables, views } = await prepareFromClickHouseImports(filenames);
 
-	return generateClickHouseSnapshot(tables, casing);
+	return generateClickHouseSnapshot(tables, views, casing);
 };
 
 export const prepareFilenames = (path: string | string[]) => {	if (typeof path === 'string') {

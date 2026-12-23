@@ -6,3 +6,6 @@ export * from './query-builders/index.ts';
 export * from './session.ts';
 export * from './table.ts';
 export * from './utils.ts';
+export * from './view.ts';
+export * from './view-base.ts';
+export * from './view-common.ts';

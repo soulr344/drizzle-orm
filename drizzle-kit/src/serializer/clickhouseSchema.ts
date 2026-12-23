@@ -28,12 +28,29 @@ const table = object({
 	comment: string().optional(),
 }).strict();
 
+const view = object({
+	name: string(),
+	definition: string().optional(),
+	materialized: boolean().default(false),
+	existing: boolean().default(false),
+	engine: string().optional(),
+	engineArgs: string().array().optional(),
+	to: string().optional(),
+	orderBy: string().array().optional(),
+	partitionBy: string().array().optional(),
+	primaryKey: string().array().optional(),
+	sampleBy: string().array().optional(),
+	ttl: string().optional(),
+	settings: record(string(), string()).optional(),
+}).strict();
+
 const dialect = literal('clickhouse');
 
 export const schemaInternal = object({
 	version: literal('1'),
 	dialect,
 	tables: record(string(), table),
+	views: record(string(), view).default({}),
 	_meta: object({
 		tables: record(string(), string()),
 		columns: record(string(), string()),
@@ -44,6 +61,7 @@ export const schema = schemaInternal.merge(object({ id: string(), prevId: string
 
 export type ClickHouseColumn = TypeOf<typeof column>;
 export type ClickHouseTable = TypeOf<typeof table>;
+export type ClickHouseView = TypeOf<typeof view>;
 export type ClickHouseSchemaInternal = TypeOf<typeof schemaInternal>;
 export type ClickHouseSchema = TypeOf<typeof schema>;
 export type ClickHouseDialect = TypeOf<typeof dialect>;
@@ -58,6 +76,7 @@ export const dryClickHouse = schema.parse({
 	id: originUUID,
 	prevId: '',
 	tables: {},
+	views: {},
 	_meta: {
 		tables: {},
 		columns: {},

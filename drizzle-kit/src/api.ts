@@ -76,7 +76,7 @@ export const generateClickHouseDrizzleJson = async (
 
 	const id = randomUUID();
 
-	const snapshot = generateClickHouseSnapshot(prepared.tables, casing);
+	const snapshot = generateClickHouseSnapshot(prepared.tables, prepared.views, casing);
 
 	return {
 		...snapshot,

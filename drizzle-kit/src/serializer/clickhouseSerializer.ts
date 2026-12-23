@@ -1,12 +1,13 @@
-import type { AnyClickHouseTable, ClickHouseColumn, ClickHouseDialect as ClickHouseOrmDialect } from 'drizzle-orm/clickhouse-core';
-import { ClickHouseDialect, getTableConfig } from 'drizzle-orm/clickhouse-core';
-import { is } from 'drizzle-orm';
+import type { AnyClickHouseTable, ClickHouseColumn, ClickHouseDialect as ClickHouseOrmDialect, ClickHouseView } from 'drizzle-orm/clickhouse-core';
+import { ClickHouseDialect, getTableConfig, getViewConfig } from 'drizzle-orm/clickhouse-core';
+import { getTableName, is } from 'drizzle-orm';
 import { SQL } from 'drizzle-orm';
 import type { CasingType } from '../cli/validations/common';
 import type { ClickHouseSchemaInternal } from './clickhouseSchema';
 
 export const generateClickHouseSnapshot = (
 	tables: AnyClickHouseTable[],
+	views: ClickHouseView[] = [],
 	casing?: CasingType,
 ): ClickHouseSchemaInternal => {
 	const dialect = new ClickHouseDialect({ casing }) as unknown as ClickHouseOrmDialect;
@@ -63,10 +64,28 @@ export const generateClickHouseSnapshot = (
 		}
 	}
 
+	const viewsObj: ClickHouseSchemaInternal['views'] = {};
+	for (const view of views) {
+		const config = getViewConfig(view);
+		const viewKey = `${config.schema ?? ''}\u0000${config.name}`;
+		viewsObj[viewKey] = {
+			name: config.name,
+			definition: config.query === undefined ? undefined : dialect.sqlToQuery(config.query).sql,
+			materialized: config.materialized ?? false,
+			existing: config.isExisting ?? false,
+			engine: config.engine?.name,
+			engineArgs: config.engine?.args?.map((arg) =>
+				typeof arg === 'string' || typeof arg === 'number' ? String(arg) : exprToString(arg as any)
+			),
+			to: config.to === undefined ? undefined : getTableName(config.to),
+		};
+	}
+
 	return {
 		version: '1',
 		dialect: 'clickhouse',
 		tables: tablesObj,
+		views: viewsObj,
 		_meta,
 	};
 };

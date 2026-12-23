@@ -2,13 +2,20 @@ import { is } from '~/entity.ts';
 import { SQL } from '~/sql/sql.ts';
 import { Subquery } from '~/subquery.ts';
 import { Table } from '~/table.ts';
+import { ViewBaseConfig } from '~/view-common.ts';
 import type { ClickHouseColumn } from './columns/common.ts';
 import type { ClickHouseTableExtraConfig } from './table.ts';
 import { ClickHouseTable } from './table.ts';
+import type { ClickHouseView } from './view.ts';
+import { ClickHouseViewConfig } from './view-common.ts';
+import { ClickHouseViewBase } from './view-base.ts';
 
-export function extractUsedTable(table: ClickHouseTable | Subquery | SQL): string[] {
+export function extractUsedTable(table: ClickHouseTable | ClickHouseViewBase | Subquery | SQL): string[] {
 	if (is(table, ClickHouseTable)) {
 		return [`${table[Table.Symbol.BaseName]}`];
+	}
+	if (is(table, ClickHouseViewBase)) {
+		return [`${table[ViewBaseConfig].name}`];
 	}
 	if (is(table, Subquery)) {
 		return table._.usedTables ?? [];
@@ -44,6 +51,16 @@ export function getTableConfig(table: ClickHouseTable) {
 		ttl: extraConfig.ttl,
 		settings: extraConfig.settings,
 		comment: extraConfig.comment,
+	};
+}
+
+export function getViewConfig<
+	TName extends string = string,
+	TExisting extends boolean = boolean,
+>(view: ClickHouseView<TName, TExisting>) {
+	return {
+		...view[ViewBaseConfig],
+		...view[ClickHouseViewConfig],
 	};
 }
 

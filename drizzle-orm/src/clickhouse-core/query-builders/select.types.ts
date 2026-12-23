@@ -1,5 +1,6 @@
 import type { ClickHouseColumn } from '../columns/index.ts';
 import type { ClickHouseTable } from '../table.ts';
+import type { ClickHouseViewBase } from '../view-base.ts';
 import type {
 	SelectedFields as SelectedFieldsBase,
 	SelectedFieldsFlat as SelectedFieldsFlatBase,
@@ -22,7 +23,7 @@ export interface ClickHouseSelectConfig {
 	fieldsFlat?: SelectedFieldsOrdered;
 	where?: SQL;
 	having?: SQL;
-	table: ClickHouseTable | Subquery | SQL;
+	table: ClickHouseTable | ClickHouseViewBase | Subquery | SQL;
 	joins?: ClickHouseSelectJoinConfig[];
 	limit?: number | Placeholder;
 	offset?: number | Placeholder;

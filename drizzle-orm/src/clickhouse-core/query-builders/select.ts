@@ -17,6 +17,8 @@ import type {
 } from '../session.ts';
 import type { ClickHouseTable } from '../table.ts';
 import { extractUsedTable } from '../utils.ts';
+import { ClickHouseViewBase } from '../view-base.ts';
+import { ViewBaseConfig } from '~/view-common.ts';
 import type {
 	ClickHouseSelectConfig,
 	ClickHouseSelectJoinConfig,
@@ -26,13 +28,13 @@ import type {
 
 export type ClickHouseSelectResult<
 	TSelection extends SelectedFields | undefined,
-	TTable extends ClickHouseTable | Subquery | SQL | undefined,
+	TTable extends ClickHouseTable | ClickHouseViewBase | Subquery | SQL | undefined,
 > = TSelection extends SelectedFields ? Simplify<SelectResultFields<TSelection>>
 	: TTable extends ClickHouseTable ? InferSelectModel<Assume<TTable, ClickHouseTable>>
 	: Record<string, unknown>;
 
 export type ClickHouseSelectPrepare<
-	TTable extends ClickHouseTable | Subquery | SQL,
+	TTable extends ClickHouseTable | ClickHouseViewBase | Subquery | SQL,
 	TSelection extends SelectedFields,
 	TPreparedQueryHKT extends PreparedQueryHKTBase,
 > = PreparedQueryKind<
@@ -69,14 +71,21 @@ export class ClickHouseSelectBuilder<
 		this.distinct = config.distinct;
 	}
 
-	from<TFrom extends ClickHouseTable>(
+	from<TFrom extends ClickHouseTable | ClickHouseViewBase>(
 		source: TFrom,
 	): ClickHouseSelectBase<
 		TFrom,
-		TSelection extends undefined ? GetSelectTableSelection<TFrom> : TSelection,
+		TSelection extends undefined ? Assume<GetSelectTableSelection<TFrom>, SelectedFields> : TSelection,
 		TPreparedQueryHKT
 	> {
-		const fields: SelectedFields = this.fields ?? getTableColumns(source);
+		let fields: SelectedFields;
+		if (this.fields) {
+			fields = this.fields;
+		} else if (is(source, ClickHouseViewBase)) {
+			fields = source[ViewBaseConfig].selectedFields as SelectedFields;
+		} else {
+			fields = getTableColumns(source);
+		}
 
 		return new ClickHouseSelectBase({
 			table: source,
@@ -89,7 +98,7 @@ export class ClickHouseSelectBuilder<
 }
 
 export class ClickHouseSelectBase<
-	TTable extends ClickHouseTable | Subquery | SQL,
+	TTable extends ClickHouseTable | ClickHouseViewBase | Subquery | SQL,
 	TSelection extends SelectedFields,
 	TPreparedQueryHKT extends PreparedQueryHKTBase,
 > extends QueryPromise<ClickHouseSelectResult<TSelection, TTable>[]> implements SQLWrapper {
@@ -100,6 +109,8 @@ export class ClickHouseSelectBase<
 	declare readonly _: {
 		readonly dialect: 'clickhouse';
 		readonly result: ClickHouseSelectResult<TSelection, TTable>[];
+		readonly selectedFields: TSelection;
+		readonly config?: unknown;
 	};
 
 	private config: ClickHouseSelectConfig;
@@ -194,6 +205,10 @@ export class ClickHouseSelectBase<
 
 	$dynamic(): this {
 		return this;
+	}
+
+	getSelectedFields(): TSelection {
+		return this.config.fields as TSelection;
 	}
 
 	getSQL(): SQL {

@@ -3,6 +3,8 @@ import {
 	array,
 	bFloat16,
 	clickhouseTable,
+	clickhouseMaterializedView,
+	clickhouseView,
 	dateTime64,
 	dynamic,
 	enum8,
@@ -25,6 +27,8 @@ import {
 	variant,
 } from '~/clickhouse-core/index.ts';
 import { getTableConfig } from '~/clickhouse-core/utils.ts';
+import { getViewConfig } from '~/clickhouse-core/utils.ts';
+import { getTableName } from '~/table.ts';
 import { drizzle } from '~/clickhouse/driver.ts';
 import { eq } from '~/sql/expressions/index.ts';
 import { sql } from '~/sql/sql.ts';
@@ -129,6 +133,31 @@ describe('clickhouse core', () => {
 		expect(t.t.getSQLType()).toBe('Nullable(Time)');
 		expect(t.t64.getSQLType()).toBe('Nullable(Time64(6))');
 		expect(t.bf.getSQLType()).toBe('Nullable(BFloat16)');
+	});
+
+	test('view sql', () => {
+		const activeUsers = clickhouseView('active_users').as((qb) =>
+			qb.select({ id: users.id, name: users.name }).from(users)
+		);
+		const db = drizzle.mock();
+		const query = db.select({ id: activeUsers.id }).from(activeUsers).where(eq(activeUsers.id, 1));
+		expect(query.toSQL().sql).toBe(
+			'select `id` from `active_users` where `active_users`.`id` = {p0:Int64}',
+		);
+
+		const all = db.select().from(activeUsers);
+		expect(all.toSQL().sql).toBe('select `id`, `name` from `active_users`');
+	});
+
+	test('materialized view config', () => {
+		const mv = clickhouseMaterializedView('mv_daily')
+			.engine(mergeTree())
+			.to(users)
+			.as((qb) => qb.select({ id: users.id }).from(users));
+		const config = getViewConfig(mv);
+		expect(config.materialized).toBe(true);
+		expect(config.engine?.name).toBe('MergeTree');
+		expect(config.to && getTableName(config.to)).toBe('users');
 	});
 
 	test('join sql', () => {
