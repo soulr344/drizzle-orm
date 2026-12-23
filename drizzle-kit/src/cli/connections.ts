@@ -725,7 +725,7 @@ const parseClickHouseCredentials = (credentials: ClickHouseCredentials) => {
 	const hostWithProtocol = credentials.ssl ? host.replace(/^http:\/\//, 'https://') : host;
 
 	return {
-		host: credentials.port ? `${hostWithProtocol}:${credentials.port}` : hostWithProtocol,
+		url: credentials.port ? `${hostWithProtocol}:${credentials.port}` : hostWithProtocol,
 		username: credentials.user,
 		password: credentials.password,
 		database: credentials.database,
