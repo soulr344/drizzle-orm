@@ -1,4 +1,5 @@
 import { entityKind, is } from '~/entity.ts';
+import type { ClickHouseColumn } from './clickhouse-core/index.ts';
 import type { CockroachColumn, ExtraConfigColumn as CockroachExtraConfigColumn } from './cockroach-core/index.ts';
 import type { Column, ColumnBaseConfig } from './column.ts';
 import type { MsSqlColumn } from './mssql-core/index.ts';
@@ -116,7 +117,7 @@ export function extractExtendedColumnType<TColumn extends Column>(
 	return { type, constraint } as any;
 }
 
-export type Dialect = 'pg' | 'mysql' | 'sqlite' | 'singlestore' | 'mssql' | 'common' | 'cockroach';
+export type Dialect = 'pg' | 'mysql' | 'sqlite' | 'singlestore' | 'mssql' | 'common' | 'cockroach' | 'clickhouse';
 
 // TODO update description
 // 'virtual' | 'stored'  for postgres
@@ -412,6 +413,7 @@ export type BuildColumn<
 		: TDialect extends 'sqlite' ? SQLiteColumn<TBuiltConfig, {}>
 		: TDialect extends 'singlestore' ? SingleStoreColumn<TBuiltConfig, {}>
 		// : TDialect extends 'cockroach' ? CockroachColumn<TBuiltConfig, {}>
+		: TDialect extends 'clickhouse' ? ClickHouseColumn<TBuiltConfig, {}>
 		: TDialect extends 'common' ? Column<TBuiltConfig, {}>
 		: never;
 
@@ -466,6 +468,7 @@ export type ChangeColumnTableName<
 		: TDialect extends 'singlestore' ? SingleStoreColumn<MakeColumnConfig<TColumn['_'], TAlias>>
 		: TDialect extends 'sqlite' ? SQLiteColumn<MakeColumnConfig<TColumn['_'], TAlias>>
 		: TDialect extends 'mssql' ? MsSqlColumn<MakeColumnConfig<TColumn['_'], TAlias>>
+		: TDialect extends 'clickhouse' ? ClickHouseColumn<MakeColumnConfig<TColumn['_'], TAlias>>
 		: TDialect extends 'cockroach' ? CockroachColumn<
 				TColumn['_']['dataType'],
 				Omit<TColumn['_'], 'tableName'> & { tableName: TAlias; insertType: unknown }

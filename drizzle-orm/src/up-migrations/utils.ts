@@ -111,6 +111,10 @@ export const GET_VERSION_FOR = {
 		if (columns.includes('name')) return 1;
 		return 0;
 	},
+	clickhouse: (columns: string[]): number => {
+		if (columns.includes('name')) return 1;
+		return 0;
+	},
 } as const;
 
 export interface MigrationRunner {

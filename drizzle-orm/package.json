@@ -66,6 +66,7 @@
 		"@aws-sdk/client-rds-data": ">=3",
 		"@aws/aurora-dsql-node-postgres-connector": ">=0.1.9",
 		"@aws/aurora-dsql-postgresjs-connector": ">=0.3.0",
+		"@clickhouse/client": ">=1",
 		"@cloudflare/workers-types": ">=4",
 		"@effect/sql-d1": ">=4.2.0",
 		"@effect/sql-libsql": ">=4.2.0",
@@ -112,6 +113,9 @@
 		"zod": "^3.25.0 || ^4.0.0"
 	},
 	"peerDependenciesMeta": {
+		"@clickhouse/client": {
+			"optional": true
+		},
 		"@types/mssql": {
 			"optional": true
 		},
@@ -259,6 +263,7 @@
 		"@aws-sdk/client-rds-data": "catalog:",
 		"@aws/aurora-dsql-node-postgres-connector": "catalog:",
 		"@aws/aurora-dsql-postgresjs-connector": "catalog:",
+		"@clickhouse/client": "catalog:",
 		"@cloudflare/workers-types": "catalog:",
 		"@drizzle-team/postgres": "workspace:*",
 		"@drizzle/test-utils": "workspace:*",

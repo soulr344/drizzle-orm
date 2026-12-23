@@ -1,0 +1,247 @@
+import type { ColumnBuilderBaseConfig } from '~/column-builder.ts';
+import type { ColumnBaseConfig } from '~/column.ts';
+import { entityKind } from '~/entity.ts';
+import type { ClickHouseTable } from '~/clickhouse-core/table.ts';
+import { ClickHouseColumn, ClickHouseColumnBuilder } from './common.ts';
+
+/* ---------------------------------------------------------------------------
+ * Variant
+ * ------------------------------------------------------------------------- */
+
+export interface ClickHouseVariantConfig<TItems extends ClickHouseColumnBuilder[] = ClickHouseColumnBuilder[]> {
+	items: TItems;
+}
+
+export class ClickHouseVariantBuilder<
+	T extends ColumnBuilderBaseConfig<'custom'>,
+	TItems extends ClickHouseColumnBuilder[],
+> extends ClickHouseColumnBuilder<T, ClickHouseVariantConfig<TItems>> {
+	static override readonly [entityKind]: string = 'ClickHouseVariantBuilder';
+
+	constructor(name: string, items: TItems) {
+		super(name, 'custom', 'Variant');
+		this.config.items = items;
+	}
+
+	/** @internal */
+	override build(table: ClickHouseTable) {
+		const itemColumns = this.config.items.map((item) => item.build(table) as ClickHouseColumn);
+		return new ClickHouseVariant(table, {
+			...this.config,
+			itemColumns,
+		} as any);
+	}
+}
+
+export class ClickHouseVariant<
+	T extends ColumnBaseConfig<'custom'>,
+	TItems extends ClickHouseColumnBuilder[],
+> extends ClickHouseColumn<T, ClickHouseVariantConfig<TItems> & { itemColumns: ClickHouseColumn[] }> {
+	static override readonly [entityKind]: string = 'ClickHouseVariant';
+
+	override getSQLType(): string {
+		return `Variant(${this.config.itemColumns.map((item) => item.getSQLType()).join(', ')})`;
+	}
+
+	override mapFromDriverValue = (value: unknown): unknown => {
+		for (const column of this.config.itemColumns) {
+			try {
+				return column.mapFromDriverValue(value);
+			} catch {
+				// try the next variant member
+			}
+		}
+		return value;
+	};
+}
+
+export function variant<TName extends string, TItems extends ClickHouseColumnBuilder[]>(
+	name: TName,
+	...items: TItems
+): ClickHouseVariantBuilder<{
+	name: TName;
+	dataType: 'custom';
+	data: TItems[number]['_']['data'];
+	driverParam: unknown;
+}, TItems>;
+export function variant<TItems extends ClickHouseColumnBuilder[]>(...items: TItems): ClickHouseVariantBuilder<{
+	name: '';
+	dataType: 'custom';
+	data: TItems[number]['_']['data'];
+	driverParam: unknown;
+}, TItems>;
+export function variant(a: string | ClickHouseColumnBuilder, ...rest: ClickHouseColumnBuilder[]) {
+	const name = typeof a === 'string' ? a : '';
+	const items = typeof a === 'string' ? rest : [a, ...rest];
+	return new ClickHouseVariantBuilder(name, items);
+}
+
+/* ---------------------------------------------------------------------------
+ * Dynamic / Nothing
+ * ------------------------------------------------------------------------- */
+
+export class ClickHouseDynamicBuilder<T extends ColumnBuilderBaseConfig<'custom'>>
+	extends ClickHouseColumnBuilder<T>
+{
+	static override readonly [entityKind]: string = 'ClickHouseDynamicBuilder';
+
+	/** @internal */
+	override build(table: ClickHouseTable) {
+		return new ClickHouseDynamic(table, this.config as any);
+	}
+}
+
+export class ClickHouseDynamic<T extends ColumnBaseConfig<'custom'>> extends ClickHouseColumn<T> {
+	static override readonly [entityKind]: string = 'ClickHouseDynamic';
+
+	override getSQLType(): string {
+		return 'Dynamic';
+	}
+}
+
+export function dynamic<TName extends string>(name?: TName): ClickHouseDynamicBuilder<{
+	name: TName;
+	dataType: 'custom';
+	data: unknown;
+	driverParam: unknown;
+}> {
+	return new ClickHouseDynamicBuilder((name ?? '') as TName, 'custom', 'Dynamic');
+}
+
+export class ClickHouseNothingBuilder<T extends ColumnBuilderBaseConfig<'custom'>>
+	extends ClickHouseColumnBuilder<T>
+{
+	static override readonly [entityKind]: string = 'ClickHouseNothingBuilder';
+
+	/** @internal */
+	override build(table: ClickHouseTable) {
+		return new ClickHouseNothing(table, this.config as any);
+	}
+}
+
+export class ClickHouseNothing<T extends ColumnBaseConfig<'custom'>> extends ClickHouseColumn<T> {
+	static override readonly [entityKind]: string = 'ClickHouseNothing';
+}
+
+export function nothing<TName extends string>(name?: TName): ClickHouseNothingBuilder<{
+	name: TName;
+	dataType: 'custom';
+	data: null;
+	driverParam: unknown;
+}> {
+	return new ClickHouseNothingBuilder((name ?? '') as TName, 'custom', 'Nothing');
+}
+
+/* ---------------------------------------------------------------------------
+ * Nested
+ * ------------------------------------------------------------------------- */
+
+export interface ClickHouseNestedConfig<TShape extends Record<string, ClickHouseColumnBuilder> = Record<string, ClickHouseColumnBuilder>> {
+	shape: TShape;
+}
+
+export class ClickHouseNestedBuilder<TShape extends Record<string, ClickHouseColumnBuilder>>
+	extends ClickHouseColumnBuilder<
+		{
+			dataType: 'object json';
+			data: { [K in keyof TShape]: TShape[K]['_']['data'] };
+			driverParam: unknown;
+		},
+		ClickHouseNestedConfig<TShape>
+	>
+{
+	static override readonly [entityKind]: string = 'ClickHouseNestedBuilder';
+
+	constructor(name: string, shape: TShape) {
+		super(name, 'object json', 'Nested');
+		this.config.shape = shape;
+	}
+
+	/** @internal */
+	override build(table: ClickHouseTable) {
+		const columns = Object.fromEntries(
+			Object.entries(this.config.shape).map(([key, builder]) => {
+				builder.setName(key, (n) => n);
+				return [key, builder.build(table) as ClickHouseColumn];
+			}),
+		);
+		return new ClickHouseNested(table, { ...this.config, columns } as any);
+	}
+}
+
+export class ClickHouseNested<
+	T extends ColumnBaseConfig<'object json'>,
+	TShape extends Record<string, ClickHouseColumnBuilder>,
+> extends ClickHouseColumn<T, ClickHouseNestedConfig<TShape> & { columns: Record<string, ClickHouseColumn> }> {
+	static override readonly [entityKind]: string = 'ClickHouseNested';
+
+	override getSQLType(): string {
+		return `Nested(${
+			Object.values(this.config.columns)
+				.map((column) => `${column.name} ${column.getSQLType()}`)
+				.join(', ')
+		})`;
+	}
+}
+
+export function nested<TName extends string, TShape extends Record<string, ClickHouseColumnBuilder>>(
+	name: TName,
+	shape: TShape,
+): ClickHouseNestedBuilder<TShape>;
+export function nested<TShape extends Record<string, ClickHouseColumnBuilder>>(
+	shape: TShape,
+): ClickHouseNestedBuilder<TShape>;
+export function nested(a: string | Record<string, ClickHouseColumnBuilder>, b?: Record<string, ClickHouseColumnBuilder>) {
+	const name = typeof a === 'string' ? a : '';
+	const shape = typeof a === 'string' ? b! : a;
+	return new ClickHouseNestedBuilder(name, shape);
+}
+
+/* ---------------------------------------------------------------------------
+ * Geo types
+ * ------------------------------------------------------------------------- */
+
+export function point() {
+	return new ClickHouseGeoBuilder('Point') as ClickHouseGeoBuilder<'Point'>;
+}
+
+export function ring() {
+	return new ClickHouseGeoBuilder('Ring') as ClickHouseGeoBuilder<'Ring'>;
+}
+
+export function polygon() {
+	return new ClickHouseGeoBuilder('Polygon') as ClickHouseGeoBuilder<'Polygon'>;
+}
+
+export function multiPolygon() {
+	return new ClickHouseGeoBuilder('MultiPolygon') as ClickHouseGeoBuilder<'MultiPolygon'>;
+}
+
+export class ClickHouseGeoBuilder<TColumnType extends string>
+	extends ClickHouseColumnBuilder<{
+		dataType: 'custom';
+		data: unknown;
+		driverParam: unknown;
+	}>
+{
+	static override readonly [entityKind]: string = 'ClickHouseGeoBuilder';
+
+	constructor(columnType: TColumnType) {
+		super('', 'custom', columnType);
+	}
+
+	/** @internal */
+	override build(table: ClickHouseTable) {
+		return new ClickHouseGeo(table, this.config as any);
+	}
+}
+
+export class ClickHouseGeo<T extends ColumnBaseConfig<'custom'>>
+	extends ClickHouseColumn<T>
+{
+	static override readonly [entityKind]: string = 'ClickHouseGeo';
+
+	override getSQLType(): string {
+		return this.columnType;
+	}
+}

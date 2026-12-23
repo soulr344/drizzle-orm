@@ -14,6 +14,7 @@ packages:
 catalog:
   '@arethetypeswrong/cli': ^0.18.5
   '@aws-sdk/client-rds-data': ^3.914.0
+  '@clickhouse/client': ^1.11.2
   '@aws/aurora-dsql-node-postgres-connector': '0.1.9'
   '@aws/aurora-dsql-postgresjs-connector': ^0.3.1
   '@cloudflare/workers-types': ^4.20251004.0
