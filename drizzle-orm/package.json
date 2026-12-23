@@ -46,6 +46,7 @@
 	},
 	"peerDependencies": {
 		"@aws-sdk/client-rds-data": ">=3",
+		"@clickhouse/client": ">=1",
 		"@cloudflare/workers-types": ">=4",
 		"@electric-sql/pglite": ">=0.2.0",
 		"@libsql/client": ">=0.10.0",
@@ -76,6 +77,9 @@
 		"sqlite3": ">=5"
 	},
 	"peerDependenciesMeta": {
+		"@clickhouse/client": {
+			"optional": true
+		},
 		"mysql2": {
 			"optional": true
 		},
@@ -169,6 +173,7 @@
 	},
 	"devDependencies": {
 		"@aws-sdk/client-rds-data": "^3.549.0",
+		"@clickhouse/client": "^1.11.2",
 		"@cloudflare/workers-types": "^4.20241112.0",
 		"@electric-sql/pglite": "^0.2.12",
 		"@libsql/client": "^0.10.0",
