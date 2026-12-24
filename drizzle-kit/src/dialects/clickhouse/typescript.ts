@@ -1,6 +1,6 @@
 import { toCamelCase } from 'drizzle-orm/casing';
 import type { Casing } from '../../cli/validations/common';
-import type { ClickhouseDDL, Column, Table, View, ViewColumn } from './ddl';
+import type { ClickhouseDDL, Column, Index, Projection, Table, View, ViewColumn } from './ddl';
 import {
 	escapeForSqlTemplate,
 	escapeForTsString,
@@ -258,6 +258,9 @@ const tableColumnExpression = (column: Column, casing: Casing, imports: Set<stri
 	if (column.ttl !== null && column.ttl !== '') {
 		expr += `.ttl(sql\`${escapeForSqlTemplate(column.ttl)}\`)`;
 	}
+	if (column.comment !== null && column.comment !== undefined && column.comment !== '') {
+		expr += `.comment(${JSON.stringify(column.comment)})`;
+	}
 	return expr;
 };
 
@@ -358,6 +361,27 @@ export const ddlToTypeScript = (
 		if (table.comment !== null) {
 			extras.push(`comment: ${escapeForTsString(table.comment)}`);
 		}
+		const indexes = ddl.indexes.list({ table: table.name }) as Index[];
+		if (indexes.length > 0) {
+			builderImports.add('clickhouseIndex');
+			const entries = indexes.map((index) => {
+				const expression = exprToTsReference(index.expression, colPropMap);
+				if (!colPropMap.has(index.expression)) sqlUsed.value = true;
+				return `clickhouseIndex(${JSON.stringify(index.name)}, ${expression}, ${JSON.stringify(index.type)}, ${index.granularity})`;
+			});
+			extras.push(`indexes: [\n${entries.map((it) => `\t\t${it}`).join(',\n')}\n\t]`);
+		}
+		const projections = ddl.projections.list({ table: table.name }) as Projection[];
+		if (projections.length > 0) {
+			builderImports.add('clickhouseProjection');
+			sqlUsed.value = true;
+			const entries = projections.map((projection) =>
+				`clickhouseProjection(${JSON.stringify(projection.name)}, sql\`${
+					escapeForSqlTemplate(projection.definition)
+				}\`)`
+			);
+			extras.push(`projections: [\n${entries.map((it) => `\t\t${it}`).join(',\n')}\n\t]`);
+		}
 
 		for (const it of builderImports) imports.add(it);
 
@@ -383,6 +407,7 @@ export const ddlToTypeScript = (
 				defaultKind: null,
 				codec: [],
 				ttl: null,
+				comment: null,
 			}, casing, builderImports);
 			return `\t${renderPropertyKey(propertyKey(column.name, casing))}: ${expr},`;
 		}).join('\n');

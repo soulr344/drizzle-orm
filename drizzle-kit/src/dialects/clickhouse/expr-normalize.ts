@@ -38,6 +38,27 @@ export const normalizeDdlExpressions = async (db: DB, ddl: ClickhouseDDL): Promi
 		return pending;
 	};
 
+	const projectionCache = new Map<string, Promise<string>>();
+	const normalizeProjection = (definition: string): Promise<string> => {
+		const trimmed = definition.trim();
+		if (!trimmed) return Promise.resolve(definition);
+		let pending = projectionCache.get(trimmed);
+		if (!pending) {
+			pending = db.query<{ explain: string }>(`EXPLAIN SYNTAX ${trimmed}`)
+				.then((rows) => {
+					const explain = rows[0]?.explain;
+					if (!explain) return trimmed;
+					return explain
+						.replace(/\s+/g, ' ')
+						.trim()
+						.replace(/\s+FROM\s+system\.one\b/i, '');
+				})
+				.catch(() => trimmed);
+			projectionCache.set(trimmed, pending);
+		}
+		return pending;
+	};
+
 	const normalizeArray = async (values: string[]): Promise<string[]> => {
 		if (values.length === 0) return values;
 		return Promise.all(values.map(normalize));
@@ -55,6 +76,14 @@ export const normalizeDdlExpressions = async (db: DB, ddl: ClickhouseDDL): Promi
 	for (const column of ddl.columns.list()) {
 		if (column.default) column.default = await normalize(column.default);
 		if (column.ttl) column.ttl = await normalize(column.ttl);
+	}
+
+	for (const index of ddl.indexes.list()) {
+		if (index.expression) index.expression = await normalize(index.expression);
+	}
+
+	for (const projection of ddl.projections.list()) {
+		if (projection.definition) projection.definition = await normalizeProjection(projection.definition);
 	}
 
 	for (const view of ddl.views.list()) {

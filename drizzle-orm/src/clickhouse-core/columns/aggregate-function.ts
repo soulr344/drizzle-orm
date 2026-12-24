@@ -41,7 +41,8 @@ export class ClickHouseAggregateFunction<
 
 	override getSQLType(): string {
 		const inner = this.config.innerColumns.map((it) => `, ${it.getSQLType()}`).join('');
-		return this.withNullability(`${this.columnType}(${this.config.functionName}${inner})`);
+		// AggregateFunction / SimpleAggregateFunction are composite types and cannot be wrapped in Nullable.
+		return `${this.columnType}(${this.config.functionName}${inner})`;
 	}
 
 	override mapFromDriverValue = (value: unknown): unknown => {

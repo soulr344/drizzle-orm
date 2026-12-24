@@ -2,6 +2,7 @@ import type { GetColumnData } from '~/column.ts';
 import { entityKind } from '~/entity.ts';
 import { QueryPromise } from '~/query-promise.ts';
 import type { Query, SQL, SQLWrapper } from '~/sql/sql.ts';
+import type { Subquery } from '~/subquery.ts';
 import type { InferInsertModel } from '~/table.ts';
 import { mapUpdateSet, type UpdateSet } from '~/utils.ts';
 import type { ClickHouseDialect } from '../dialect.ts';
@@ -18,6 +19,7 @@ export interface ClickHouseUpdateConfig {
 	where?: SQL | undefined;
 	set: UpdateSet;
 	table: ClickHouseTable;
+	withList?: Subquery[];
 }
 
 export type ClickHouseUpdateSetSource<TTable extends ClickHouseTable> =
@@ -43,10 +45,11 @@ export class ClickHouseUpdateBuilder<
 		private table: TTable,
 		private session: ClickHouseSession,
 		private dialect: ClickHouseDialect,
+		private withList?: Subquery[],
 	) {}
 
 	set(values: ClickHouseUpdateSetSource<TTable>): ClickHouseUpdate<TTable, TQueryResult> {
-		return new ClickHouseUpdateBase(this.table, mapUpdateSet(this.table, values), this.session, this.dialect);
+		return new ClickHouseUpdateBase(this.table, mapUpdateSet(this.table, values), this.session, this.dialect, this.withList);
 	}
 }
 
@@ -80,9 +83,10 @@ export class ClickHouseUpdateBase<
 		set: UpdateSet,
 		private session: ClickHouseSession,
 		private dialect: ClickHouseDialect,
+		withList?: Subquery[],
 	) {
 		super();
-		this.config = { set, table };
+		this.config = { set, table, withList };
 	}
 
 	where(where: SQL | undefined): this {
@@ -112,5 +116,9 @@ export class ClickHouseUpdateBase<
 
 	override execute(placeholderValues?: Record<string, unknown>): Promise<ClickHouseQueryResultKind<TQueryResult, never>> {
 		return this._prepare().execute(placeholderValues);
+	}
+
+	$dynamic(): this {
+		return this;
 	}
 }

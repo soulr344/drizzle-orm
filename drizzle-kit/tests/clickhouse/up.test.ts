@@ -135,6 +135,7 @@ test('upgrades old snapshot files and journal layout', async () => {
 		defaultKind: null,
 		codec: ['ZSTD(1)'],
 		ttl: 'ttlCol + toIntervalDay(1)',
+		comment: null,
 	});
 	expect(columns.find((it: any) => it.name === 'mat')).toEqual(expect.objectContaining({
 		default: 'id + 1',
@@ -170,4 +171,41 @@ test('upgrades old snapshot files and journal layout', async () => {
 test('upToV2 keeps snapshots that are already in the current format', () => {
 	const current = upToV2(oldSnapshot);
 	expect(upToV2(current)).toEqual(current);
+});
+
+
+test('accepts v2 snapshots written before column comments and indexes were tracked', () => {
+	const snapshot = {
+		version: '2',
+		dialect: 'clickhouse',
+		id: 'old-v2',
+		prevIds: [],
+		renames: [],
+		ddl: [
+			{
+				entityType: 'tables',
+				name: 'users',
+				engine: 'MergeTree',
+				engineArgs: [],
+				orderBy: ['id'],
+				partitionBy: [],
+				primaryKey: ['id'],
+				sampleBy: [],
+				ttl: null,
+				settings: [],
+				comment: null,
+			},
+			{
+				entityType: 'columns',
+				table: 'users',
+				name: 'id',
+				type: 'UInt32',
+				default: null,
+				defaultKind: null,
+				codec: [],
+				ttl: null,
+			},
+		],
+	};
+	expect(snapshotValidator.parse(snapshot).success).toBe(true);
 });

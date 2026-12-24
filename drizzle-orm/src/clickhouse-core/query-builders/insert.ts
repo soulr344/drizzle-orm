@@ -2,6 +2,7 @@ import { entityKind, is } from '~/entity.ts';
 import type { TypedQueryBuilder } from '~/query-builders/query-builder.ts';
 import { QueryPromise } from '~/query-promise.ts';
 import type { Placeholder, Query, SQLWrapper } from '~/sql/sql.ts';
+import type { Subquery } from '~/subquery.ts';
 import { Param, SQL } from '~/sql/sql.ts';
 import { Table } from '~/table.ts';
 import { getTableName, type InferInsertModel } from '~/table.ts';
@@ -23,6 +24,7 @@ export interface ClickHouseInsertConfig<TTable extends ClickHouseTable = ClickHo
 	table: TTable;
 	values: Record<string, Param | SQL>[] | ClickHouseInsertSelectQueryBuilder<TTable> | SQL;
 	select?: boolean;
+	withList?: Subquery[];
 }
 
 export type ClickHouseInsertValue<TTable extends ClickHouseTable> =
@@ -45,6 +47,7 @@ export class ClickHouseInsertBuilder<
 		private table: TTable,
 		private session: ClickHouseSession,
 		private dialect: ClickHouseDialect,
+		private withList?: Subquery[],
 	) {}
 
 	values(value: ClickHouseInsertValue<TTable>): ClickHouseInsert<TTable, TQueryResult>;
@@ -66,7 +69,7 @@ export class ClickHouseInsertBuilder<
 			return result;
 		});
 
-		return new ClickHouseInsert(this.table, mappedValues, this.session, this.dialect);
+		return new ClickHouseInsert(this.table, mappedValues, this.session, this.dialect, false, this.withList);
 	}
 
 	select(
@@ -89,7 +92,7 @@ export class ClickHouseInsertBuilder<
 			);
 		}
 
-		return new ClickHouseInsert(this.table, select as any, this.session, this.dialect, true);
+		return new ClickHouseInsert(this.table, select as any, this.session, this.dialect, true, this.withList);
 	}
 }
 
@@ -123,9 +126,10 @@ export class ClickHouseInsert<
 		private session: ClickHouseSession,
 		private dialect: ClickHouseDialect,
 		select?: boolean,
+		withList?: Subquery[],
 	) {
 		super();
-		this.config = { table, values: values as any, select };
+		this.config = { table, values: values as any, select, withList };
 	}
 
 	/** @internal */
@@ -155,8 +159,10 @@ export class ClickHouseInsert<
 			return undefined;
 		}
 
-		const tableName = getTableName(this.config.table);
-		const columns = this.config.table[Table.Symbol.Columns];
+		const table = this.config.table;
+		const schema = table[Table.Symbol.Schema];
+		const tableName = schema ? `${schema}.${getTableName(table)}` : getTableName(table);
+		const columns = table[Table.Symbol.Columns];
 		const values: Record<string, unknown>[] = [];
 
 		for (const row of this.config.values) {

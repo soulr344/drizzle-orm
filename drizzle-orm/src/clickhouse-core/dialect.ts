@@ -2,11 +2,17 @@ import type { CodecsCollection } from '~/codecs.ts';
 import { CodecsCollection as CodecsCollectionImpl } from '~/codecs.ts';
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
-import { Param, SQL, sql } from '~/sql/sql.ts';
+import { Param, SQL, sql, unqualifyColumns } from '~/sql/sql.ts';
 import type { JsonArray, JsonObject, Placeholder, Query, SQLChunk } from '~/sql/sql.ts';
 import { Subquery } from '~/subquery.ts';
+import { makeDefaultRqbMapper, type BuildRelationalQueryConfig, type BuildRelationalQueryResult, type RelationalRowsMapperGenerator } from '~/relations.ts';
+import { buildClickHouseRelationalQuery } from './relational-query.ts';
+import { makeDefaultQueryMapper, type RowsMapperGenerator } from '~/utils.ts';
 import { Table } from '~/table.ts';
 import { orderSelectedFields, type UpdateSet } from '~/utils.ts';
+import { aliasedTableSQL, aliasedViewSQL } from '~/alias.ts';
+import { ViewBaseConfig } from '~/view-common.ts';
+import { ClickHouseViewBase } from './view-base.ts';
 import { ClickHouseColumn } from './columns/common.ts';
 import type { ClickHouseDeleteConfig } from './query-builders/delete.ts';
 import type { ClickHouseInsertConfig } from './query-builders/insert.ts';
@@ -18,6 +24,14 @@ export class ClickHouseDialect {
 	static readonly [entityKind]: string = 'ClickHouseDialect';
 
 	readonly codecs: CodecsCollection<string> = new CodecsCollectionImpl<string>('clickhouse', (type) => type);
+
+	readonly mapperGenerators: {
+		rows: RowsMapperGenerator;
+		relationalRows: RelationalRowsMapperGenerator;
+	} = {
+		rows: makeDefaultQueryMapper,
+		relationalRows: makeDefaultRqbMapper,
+	};
 
 	escapeName(name: string): string {
 		return `\`${name.replace(/`/g, '``')}\``;
@@ -161,7 +175,25 @@ export class ClickHouseDialect {
 			: undefined;
 	}
 
+	buildWithCTE(queries: Subquery[] | undefined): SQL | undefined {
+		if (!queries?.length) return undefined;
+
+		const queriesLen = queries.length;
+		const withSqlChunks: SQLChunk[] = new Array(queriesLen + 1);
+		let writeIdx = 0;
+		withSqlChunks[writeIdx++] = sql.raw('with ');
+
+		for (let i = 0; i < queriesLen; ++i) {
+			const w = queries[i]!;
+			const comma = i < queriesLen - 1 ? sql.raw(', ') : sql.raw(' ');
+			withSqlChunks[writeIdx++] = sql`${sql.identifier(w._.alias)} as (${w._.sql})${comma}`;
+		}
+
+		return new SQL(withSqlChunks);
+	}
+
 	buildSelectQuery({
+		withList,
 		fields,
 		fieldsFlat,
 		where,
@@ -173,14 +205,22 @@ export class ClickHouseDialect {
 		limit,
 		offset,
 		distinct,
+		setOperators,
+		comment,
 	}: ClickHouseSelectConfig): SQL {
-		const fieldsList = fieldsFlat ?? orderSelectedFields<ClickHouseColumn>(fields);
+		const fieldsList = fieldsFlat ?? orderSelectedFields<ClickHouseColumn>(fields, undefined, this.codecs);
 		const isSingleTable = !joins || joins.length === 0;
 		const selection = this.buildSelection(fieldsList, { isSingleTable });
 
+		const withSql = this.buildWithCTE(withList);
+
 		const distinctSql = distinct ? sql` distinct` : undefined;
 
-		const tableSql = table;
+		const tableSql = (() => {
+			if (is(table, ClickHouseTable) && table[Table.Symbol.IsAlias]) return aliasedTableSQL(table);
+			if (is(table, ClickHouseViewBase) && table[ViewBaseConfig].isAlias) return aliasedViewSQL(table as any);
+			return table;
+		})();
 
 		const joinsArray: SQL[] = [];
 		if (joins) {
@@ -188,24 +228,16 @@ export class ClickHouseDialect {
 				if (index === 0) {
 					joinsArray.push(sql` `);
 				}
-				const table = joinMeta.table;
+				const joinedTable = joinMeta.table;
 				const onSql = joinMeta.on ? sql` on ${joinMeta.on}` : undefined;
-
-				if (is(table, ClickHouseTable)) {
-					const tableName = table[Table.Symbol.Name];
-					const tableSchema = table[Table.Symbol.Schema];
-					const origTableName = table[Table.Symbol.OriginalName];
-					const alias = tableName === origTableName ? undefined : joinMeta.alias;
-					joinsArray.push(
-						sql`${sql.raw(joinMeta.joinType)} join ${
-							tableSchema ? sql`${sql.identifier(tableSchema)}.` : undefined
-						}${sql.identifier(origTableName)}${alias && sql` ${sql.identifier(alias)}`}${onSql}`,
-					);
-				} else {
-					joinsArray.push(
-						sql`${sql.raw(joinMeta.joinType)} join ${table}${onSql}`,
-					);
-				}
+				const tableSql = is(joinedTable, ClickHouseTable) && joinedTable[Table.Symbol.IsAlias]
+					? aliasedTableSQL(joinedTable)
+					: is(joinedTable, ClickHouseViewBase) && joinedTable[ViewBaseConfig].isAlias
+					? aliasedViewSQL(joinedTable as any)
+					: joinedTable;
+				joinsArray.push(
+					sql`${sql.raw(joinMeta.joinType)} join ${tableSql}${onSql}`,
+				);
 				if (index < joins.length - 1) {
 					joinsArray.push(sql` `);
 				}
@@ -227,10 +259,101 @@ export class ClickHouseDialect {
 
 		const offsetSql = this.buildOffset(offset);
 
-		return sql`select${distinctSql} ${selection} from ${tableSql}${joinsSql}${whereSql}${groupBySql}${havingSql}${orderBySql}${limitSql}${offsetSql}`;
+		const commentSql = comment ? sql` ${comment}` : undefined;
+
+		let query = sql`select${distinctSql} ${selection} from ${tableSql}${joinsSql}${whereSql}${groupBySql}${havingSql}${orderBySql}${limitSql}${offsetSql}${commentSql}`;
+
+		if (setOperators && setOperators.length > 0) {
+			query = this.buildSetOperations(query, fieldsList, setOperators);
+		}
+
+		return withSql ? sql`${withSql}${query}` : query;
+	}
+
+	buildSetOperations(
+		leftSelect: SQL,
+		leftSelection: SelectedFieldsOrdered,
+		setOperators: ClickHouseSelectConfig['setOperators'],
+	): SQL {
+		const outputSelection = leftSelection.map((it) => ({ ...it }));
+		for (let i = 0; i < setOperators.length; ++i) {
+			const setOperator = setOperators[i];
+			if (!setOperator) {
+				throw new Error('Cannot pass undefined values to any set operator');
+			}
+
+			leftSelect = this.buildSetOperationQuery({ leftSelect, setOperator });
+			const rightSelection = orderSelectedFields<ClickHouseColumn>(
+				setOperator.rightSelect.getSelectedFields(),
+				undefined,
+				this.codecs,
+			);
+			for (let j = 0; j < outputSelection.length; ++j) {
+				const l = outputSelection[j]!;
+				const lPath = l.path.join('.');
+				const r = rightSelection.find((e) => e.path.join('.') === lPath)!;
+				const lc = l.codecOverride ?? l.column?.codec;
+				const rc = r?.codecOverride ?? r?.column?.codec;
+				outputSelection[j]!.codecOverride = lc && rc ? lc : lc;
+			}
+		}
+
+		return leftSelect;
+	}
+
+	buildSetOperationQuery({
+		leftSelect,
+		setOperator: { type, isAll, rightSelect, limit, orderBy, offset },
+	}: {
+		leftSelect: SQL;
+		setOperator: ClickHouseSelectConfig['setOperators'][number];
+	}): SQL {
+		const orderBySql = this.buildSetOrderBy(orderBy);
+
+		const limitSql = limit === undefined
+			? undefined
+			: typeof limit === 'number'
+			? sql` limit ${sql.raw(String(limit))}`
+			: sql` limit ${limit}`;
+
+		const offsetSql = offset === undefined
+			? undefined
+			: typeof offset === 'number'
+			? sql` offset ${sql.raw(String(offset))}`
+			: sql` offset ${offset}`;
+
+		const operatorChunk = sql.raw(`${type}${isAll ? ' all' : ' distinct'}`);
+		const unionSql = sql`${leftSelect} ${operatorChunk} ${rightSelect.getSQL()}`;
+
+		// ClickHouse attaches a trailing ORDER BY / LIMIT to the last branch of a UNION.
+		// Wrapping the whole set operation makes them apply to the combined result.
+		if (orderBySql || limitSql || offsetSql) {
+			return sql`select * from (${unionSql})${orderBySql}${limitSql}${offsetSql}`;
+		}
+		return unionSql;
+	}
+
+	private buildSetOrderBy(
+		orderBy: (ClickHouseColumn | SQL | SQL.Aliased)[] | undefined,
+	): SQL | undefined {
+		if (!orderBy || orderBy.length === 0) return undefined;
+		const orderByValues = orderBy.map((singleOrderBy) => {
+			if (is(singleOrderBy, ClickHouseColumn)) {
+				return sql.identifier(singleOrderBy.name);
+			}
+			if (is(singleOrderBy, SQL)) {
+				return unqualifyColumns(singleOrderBy);
+			}
+			if (is(singleOrderBy, SQL.Aliased)) {
+				return sql.identifier(singleOrderBy.fieldAlias);
+			}
+			return singleOrderBy;
+		});
+		return sql` order by ${sql.join(orderByValues, sql`, `)}`;
 	}
 
 	buildInsertQuery({
+		withList,
 		table,
 		values: valuesOrSelect,
 		select,
@@ -286,9 +409,10 @@ export class ClickHouseDialect {
 		}
 
 		const valuesSql = sql.join(valuesSqlList);
+		const withSql = this.buildWithCTE(withList);
 
 		return {
-			sql: sql`insert into ${table} ${insertOrder} ${valuesSql}`,
+			sql: sql`${withSql}insert into ${table} ${insertOrder} ${valuesSql}`,
 			generatedIds: [],
 		};
 	}
@@ -322,41 +446,94 @@ export class ClickHouseDialect {
 		);
 	}
 
-	buildUpdateQuery({ table, set, where }: ClickHouseUpdateConfig): SQL {
+	buildUpdateQuery({ withList, table, set, where }: ClickHouseUpdateConfig): SQL {
+		const withSql = this.buildWithCTE(withList);
 		const setSql = this.buildUpdateSet(table, set);
 		const whereSql = where ? sql` where ${where}` : sql` where 1`;
-		return sql`alter table ${table} update ${setSql}${whereSql} settings mutations_sync = 1`;
+		return sql`${withSql}alter table ${table} update ${setSql}${whereSql} settings mutations_sync = 1`;
 	}
 
-	buildDeleteQuery({ table, where }: ClickHouseDeleteConfig): SQL {
+	buildDeleteQuery({ withList, table, where }: ClickHouseDeleteConfig): SQL {
+		const withSql = this.buildWithCTE(withList);
 		const whereSql = where ? sql` where ${where}` : sql` where 1`;
-		return sql`delete from ${table}${whereSql}`;
+		return sql`${withSql}delete from ${table}${whereSql}`;
 	}
+
+	buildRelationalQuery(config: Omit<BuildRelationalQueryConfig, 'through'>): BuildRelationalQueryResult {
+		return buildClickHouseRelationalQuery(this, config);
+	}
+
 }
 
 function clickHouseParamType(value: unknown): string {
 	if (value === null || value === undefined) {
 		return 'Nullable(String)';
 	}
-	switch (typeof value) {
-		case 'string':
-			return 'String';
-		case 'number':
-			return Number.isInteger(value) ? 'Int64' : 'Float64';
-		case 'bigint':
-			return 'Int64';
-		case 'boolean':
-			return 'Bool';
-		case 'object':
-			if (value instanceof Date) {
-				return 'DateTime64(3)';
-			}
-			if (Array.isArray(value)) {
-				const first = value.find((item) => item !== null && item !== undefined);
-				return `Array(${first === undefined ? 'String' : clickHouseParamType(first)})`;
-			}
-			return 'String';
-		default:
-			return 'String';
+	if (typeof value === 'string') {
+		return 'String';
 	}
+	if (typeof value === 'number') {
+		if (Number.isNaN(value) || !Number.isFinite(value)) return 'Float64';
+		return Number.isSafeInteger(value) ? 'Int64' : 'Float64';
+	}
+	if (typeof value === 'bigint') {
+		if (value > 9223372036854775807n || value < -9223372036854775808n) {
+			return 'Int128';
+		}
+		return 'Int64';
+	}
+	if (typeof value === 'boolean') {
+		return 'Bool';
+	}
+	if (value instanceof Date) {
+		return 'DateTime64(3)';
+	}
+	if (value instanceof Uint8Array) {
+		return 'String';
+	}
+	if (value instanceof Map) {
+		const entries = [...value.entries()];
+		if (entries.length === 0) return 'Map(String, String)';
+		const keys = entries.map(([k]) => clickHouseParamType(k));
+		const values = entries.map(([, v]) => clickHouseParamType(v));
+		return `Map(${unifyClickHouseParamTypes(keys)}, ${unifyClickHouseParamTypes(values)})`;
+	}
+	if (value instanceof Set) {
+		return clickHouseArrayParamType([...value]);
+	}
+	if (Array.isArray(value)) {
+		return clickHouseArrayParamType(value);
+	}
+	if (typeof value === 'object') {
+		// Plain objects and unknown objects are sent as JSON-compatible strings by the client.
+		return 'String';
+	}
+	return 'String';
+}
+
+function unifyClickHouseParamTypes(types: string[]): string {
+	const unique = [...new Set(types)];
+	if (unique.length === 0) return 'String';
+	if (unique.length === 1) return unique[0]!;
+	const nullable = unique.includes('Nullable(String)') && unique.length === 2 && types.includes('Nullable(String)');
+	if (nullable) {
+		const other = unique.find((it) => it !== 'Nullable(String)')!;
+		return other.startsWith('Nullable(') ? other : `Nullable(${other})`;
+	}
+	const numbers = new Set(['Int8', 'Int16', 'Int32', 'Int64', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'Int128', 'UInt128', 'Int256', 'UInt256', 'Float32', 'Float64', 'BFloat16']);
+	if (unique.every((it) => numbers.has(it))) {
+		if (unique.some((it) => it.startsWith('Float') || it === 'BFloat16')) return 'Float64';
+		if (unique.some((it) => it.startsWith('UInt'))) return 'Int128';
+		return 'Int64';
+	}
+	return 'String';
+}
+
+function clickHouseArrayParamType(values: unknown[]): string {
+	if (values.length === 0) return 'Array(String)';
+	const hasNull = values.some((it) => it === null || it === undefined);
+	const nonNull = values.filter((it) => it !== null && it !== undefined);
+	const inner = nonNull.length === 0 ? 'String' : unifyClickHouseParamTypes(nonNull.map((it) => clickHouseParamType(it)));
+	const nullableInner = hasNull && !inner.startsWith('Nullable(') ? `Nullable(${inner})` : inner;
+	return `Array(${nullableInner})`;
 }

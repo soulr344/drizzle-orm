@@ -7,6 +7,33 @@ import { getClickHouseColumnBuilders, type ClickHouseColumnBuilders } from './co
 import type { ClickHouseColumn, ClickHouseColumnBuilder } from './columns/common.ts';
 import type { ClickHouseEngine } from './engine.ts';
 
+export type ClickHouseIndexExpression = ClickHouseColumn | SQL | string;
+
+export type ClickHouseIndex = {
+	name: string;
+	expression: ClickHouseIndexExpression;
+	type: string;
+	granularity: number;
+};
+
+export type ClickHouseProjection = {
+	name: string;
+	definition: SQL | string;
+};
+
+export function clickhouseIndex(
+	name: string,
+	expression: ClickHouseIndexExpression,
+	type: string,
+	granularity: number,
+): ClickHouseIndex {
+	return { name, expression, type, granularity };
+}
+
+export function clickhouseProjection(name: string, definition: SQL | string): ClickHouseProjection {
+	return { name, definition };
+}
+
 export type ClickHouseTableExtraConfig = {
 	engine?: ClickHouseEngine;
 	orderBy?: (ClickHouseColumn | SQL)[];
@@ -16,6 +43,8 @@ export type ClickHouseTableExtraConfig = {
 	ttl?: SQL;
 	settings?: Record<string, string | number>;
 	comment?: string;
+	indexes?: ClickHouseIndex[];
+	projections?: ClickHouseProjection[];
 };
 
 export type TableConfig = TableConfigBase<Record<string, ClickHouseColumn>>;

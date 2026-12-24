@@ -42,6 +42,9 @@ export const quoteLiteral = (value: string): string => `'${escapeForSqlLiteral(v
 
 export const escapeForTsString = (value: string): string => JSON.stringify(value);
 
+export const normalizeProjectionDefinition = (value: string): string =>
+	value.replace(/\s+/g, ' ').trim();
+
 export const escapeForSqlTemplate = (value: string): string => {
 	return value.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
 };

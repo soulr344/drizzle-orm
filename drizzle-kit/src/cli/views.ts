@@ -1292,6 +1292,24 @@ export const clickhouseSchemaError = (error: ClickhouseSchemaError): string => {
 		);
 	}
 
+	if (error.type === 'index_name_conflict') {
+		const { name, table } = error;
+		const tableName = chalk.underline.blue(`\`${table}\``);
+		const indexName = chalk.underline.blue(`\`${name}\``);
+		return withStyle.errorWarning(
+			`There's a duplicate index name ${indexName} in ${tableName} table`,
+		);
+	}
+
+	if (error.type === 'projection_name_conflict') {
+		const { name, table } = error;
+		const tableName = chalk.underline.blue(`\`${table}\``);
+		const projectionName = chalk.underline.blue(`\`${name}\``);
+		return withStyle.errorWarning(
+			`There's a duplicate projection name ${projectionName} in ${tableName} table`,
+		);
+	}
+
 	if (error.type === 'view_name_conflict') {
 		const { name } = error;
 		const viewName = chalk.underline.blue(`\`${name}\``);
@@ -1773,6 +1791,7 @@ export type IntrospectStage =
 	| 'columns'
 	| 'enums'
 	| 'indexes'
+	| 'projections'
 	| 'policies'
 	| 'checks'
 	| 'fks'
@@ -1809,6 +1828,11 @@ export class IntrospectProgress extends TaskView {
 		indexes: {
 			count: 0,
 			name: 'indexes',
+			status: 'fetching',
+		},
+		projections: {
+			count: 0,
+			name: 'projections',
 			status: 'fetching',
 		},
 		fks: {

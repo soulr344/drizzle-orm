@@ -45,6 +45,8 @@ export function getTableConfig(table: ClickHouseTable) {
 		ttl: extraConfig.ttl,
 		settings: extraConfig.settings,
 		comment: extraConfig.comment,
+		indexes: extraConfig.indexes ?? [],
+		projections: extraConfig.projections ?? [],
 	};
 }
 

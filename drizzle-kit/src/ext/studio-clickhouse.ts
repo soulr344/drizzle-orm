@@ -44,7 +44,10 @@ export const introspectDetails = async (
 		else notFound.push({ name: ref.name });
 	}
 
-	const { columns, views, viewColumns } = await id(db, catalog, found, undefined, queryCallback);
+	const { columns, views, viewColumns } = await id(db, catalog, found, undefined, queryCallback, {
+		includeIndexes: false,
+		includeProjections: false,
+	});
 	const tableNames = new Set(
 		found.filter((it) => (it.kind ?? 'table') === 'table').map((it) => it.name),
 	);

@@ -53,6 +53,7 @@ test('basic introspect test', async () => {
 			defaultKind: null,
 			codec: [],
 			ttl: null,
+			comment: null,
 		},
 		{
 			entityType: 'columns',
@@ -63,6 +64,7 @@ test('basic introspect test', async () => {
 			defaultKind: null,
 			codec: [],
 			ttl: null,
+			comment: null,
 		},
 	]);
 });

@@ -1,5 +1,5 @@
 import type { Simplify } from '../../utils';
-import type { Column, DiffEntities, Table, TableFull, View } from './ddl';
+import type { Column, DiffEntities, Index, Projection, Table, TableFull, View } from './ddl';
 
 export interface CreateTable {
 	type: 'create_table';
@@ -72,6 +72,26 @@ export interface AlterView {
 	view: View;
 }
 
+export interface AddIndex {
+	type: 'add_index';
+	index: Index;
+}
+
+export interface DropIndex {
+	type: 'drop_index';
+	index: Index;
+}
+
+export interface AddProjection {
+	type: 'add_projection';
+	projection: Projection;
+}
+
+export interface DropProjection {
+	type: 'drop_projection';
+	projection: Projection;
+}
+
 export type JsonStatement =
 	| CreateTable
 	| DropTable
@@ -81,6 +101,10 @@ export type JsonStatement =
 	| RenameColumn
 	| AlterColumn
 	| AlterTable
+	| AddIndex
+	| DropIndex
+	| AddProjection
+	| DropProjection
 	| CreateView
 	| DropView
 	| RenameView

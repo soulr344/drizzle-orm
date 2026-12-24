@@ -148,11 +148,19 @@ export function generateLatestSnapshot(
 				for (const column of table.columns) {
 					push(ddl.columns, column);
 				}
+				for (const index of table.indexes ?? []) {
+					push(ddl.indexes, index);
+				}
+				for (const projection of table.projections ?? []) {
+					push(ddl.projections, projection);
+				}
 				break;
 			}
 			case 'drop_table':
 				ddl.tables.delete({ name: statement.table });
 				ddl.columns.delete({ table: statement.table });
+				ddl.indexes.delete({ table: statement.table });
+				ddl.projections.delete({ table: statement.table });
 				break;
 			case 'rename_table':
 				ddl.tables.update({
@@ -160,6 +168,14 @@ export function generateLatestSnapshot(
 					set: { name: statement.to },
 				});
 				ddl.columns.update({
+					where: { table: statement.from },
+					set: { table: statement.to },
+				});
+				ddl.indexes.update({
+					where: { table: statement.from },
+					set: { table: statement.to },
+				});
+				ddl.projections.update({
 					where: { table: statement.from },
 					set: { table: statement.to },
 				});
@@ -181,6 +197,18 @@ export function generateLatestSnapshot(
 				break;
 			case 'alter_table':
 				replace(ddl.tables, statement.diff.$left, statement.table);
+				break;
+			case 'add_index':
+				push(ddl.indexes, statement.index);
+				break;
+			case 'drop_index':
+				del(ddl.indexes, statement.index);
+				break;
+			case 'add_projection':
+				push(ddl.projections, statement.projection);
+				break;
+			case 'drop_projection':
+				del(ddl.projections, statement.projection);
 				break;
 			case 'create_view':
 				push(ddl.views, statement.view);

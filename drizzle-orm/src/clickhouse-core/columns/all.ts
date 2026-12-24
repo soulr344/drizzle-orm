@@ -1,6 +1,18 @@
 import { aggregateFunction, simpleAggregateFunction } from './aggregate-function.ts';
 import { array } from './array.ts';
-import { dynamic, multiPolygon, nested, nothing, point, polygon, ring, variant } from './complex.ts';
+import {
+	dynamic,
+	lineString,
+	multiLineString,
+	multiPolygon,
+	nested,
+	nothing,
+	point,
+	polygon,
+	qbit,
+	ring,
+	variant,
+} from './complex.ts';
 import { bool, uuid } from './other.ts';
 import { customType } from './custom.ts';
 import { date, date32, dateTime, dateTime64, time, time64 } from './date.ts';
@@ -41,13 +53,16 @@ export function getClickHouseColumnBuilders() {
 		ipv4,
 		ipv6,
 		json,
+		lineString,
 		lowCardinality,
 		map,
+		multiLineString,
 		multiPolygon,
 		nested,
 		nothing,
 		point,
 		polygon,
+		qbit,
 		ring,
 		simpleAggregateFunction,
 		tuple,

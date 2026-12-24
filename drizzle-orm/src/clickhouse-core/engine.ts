@@ -37,3 +37,76 @@ export function memory(): ClickHouseEngine {
 export function log(): ClickHouseEngine {
 	return engine('Log');
 }
+
+
+export function versionedCollapsingMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('VersionedCollapsingMergeTree', ...args);
+}
+
+export function graphiteMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('GraphiteMergeTree', ...args);
+}
+
+export function replicatedMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('ReplicatedMergeTree', ...args);
+}
+
+export function replicatedReplacingMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('ReplicatedReplacingMergeTree', ...args);
+}
+
+export function replicatedSummingMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('ReplicatedSummingMergeTree', ...args);
+}
+
+export function replicatedAggregatingMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('ReplicatedAggregatingMergeTree', ...args);
+}
+
+export function replicatedCollapsingMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('ReplicatedCollapsingMergeTree', ...args);
+}
+
+export function replicatedVersionedCollapsingMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('ReplicatedVersionedCollapsingMergeTree', ...args);
+}
+
+export function replicatedGraphiteMergeTree(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('ReplicatedGraphiteMergeTree', ...args);
+}
+
+export function distributed(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('Distributed', ...args);
+}
+
+export function merge(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('Merge', ...args);
+}
+
+export function buffer(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('Buffer', ...args);
+}
+
+export function nullEngine(): ClickHouseEngine {
+	return engine('Null');
+}
+
+export function set(): ClickHouseEngine {
+	return engine('Set');
+}
+
+export function join(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('Join', ...args);
+}
+
+export function tinyLog(): ClickHouseEngine {
+	return engine('TinyLog');
+}
+
+export function stripeLog(): ClickHouseEngine {
+	return engine('StripeLog');
+}
+
+export function file(...args: NonNullable<ClickHouseEngine['args']>): ClickHouseEngine {
+	return engine('File', ...args);
+}

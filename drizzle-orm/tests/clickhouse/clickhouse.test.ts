@@ -1,22 +1,31 @@
 import { describe, expect, test } from 'vitest';
 import {
+	aggregateFunction,
 	array,
 	bFloat16,
+	clickhouseIndex,
+	clickhouseProjection,
+	clickhouseSchema,
 	clickhouseTable,
 	clickhouseMaterializedView,
 	clickhouseView,
 	dateTime64,
 	dynamic,
+	float32,
 	enum8,
 	enum16,
 	ipv4,
 	json,
+	lineString,
 	lowCardinality,
 	map,
 	mergeTree,
+	multiLineString,
 	nested,
 	nothing,
 	point,
+	qbit,
+	simpleAggregateFunction,
 	string,
 	time,
 	time64,
@@ -27,7 +36,12 @@ import {
 	variant,
 } from '~/clickhouse-core/index.ts';
 import { getTableConfig } from '~/clickhouse-core/utils.ts';
+import { alias } from '~/clickhouse-core/alias.ts';
+import { ClickHouseDialect } from '~/clickhouse-core/dialect.ts';
 import { getViewConfig } from '~/clickhouse-core/utils.ts';
+import { union, unionAll, intersect, except } from '~/clickhouse-core/index.ts';
+import { inArray } from '~/sql/expressions/index.ts';
+
 import { getTableName } from '~/table.ts';
 import { drizzle } from '~/clickhouse/driver.ts';
 import { eq } from '~/sql/expressions/index.ts';
@@ -209,5 +223,125 @@ describe('clickhouse core', () => {
 		expect(db.dialect.sqlToQuery(query.getSQL()).sql).toBe(
 			'(select count(*) from `users` where `users`.`id` = {p0:Int64})',
 		);
+	});
+
+	test('aggregate columns are never wrapped in Nullable', () => {
+		const t = clickhouseTable('agg', {
+			agg: aggregateFunction('uniq', uint32().notNull()),
+			simple: simpleAggregateFunction('sum', uint64().notNull()),
+		});
+		expect(t.agg.getSQLType()).toBe('AggregateFunction(uniq, UInt32)');
+		expect(t.simple.getSQLType()).toBe('SimpleAggregateFunction(sum, UInt64)');
+	});
+
+	test('additional geo, qbit and engine helpers', () => {
+		const t = clickhouseTable('extra_types', {
+			ls: lineString(),
+			mls: multiLineString(),
+			qb: qbit(float32(), 128),
+		});
+		expect(t.ls.getSQLType()).toBe('LineString');
+		expect(t.mls.getSQLType()).toBe('MultiLineString');
+		expect(t.qb.getSQLType()).toBe('QBit(Float32, 128)');
+	});
+
+	test('schema helper, column comments, indexes and projections config', () => {
+		const analytics = clickhouseSchema('analytics');
+		const events = analytics.table('events', {
+			id: uint32().notNull().comment('event id'),
+			name: string(),
+		}, (t) => ({
+			engine: mergeTree(),
+			orderBy: [t.id],
+			indexes: [clickhouseIndex('idx_name', t.name, 'bloom_filter(0.01)', 4)],
+			projections: [clickhouseProjection('p_by_name', sql`SELECT name, count() GROUP BY name`)],
+		}));
+		const config = getTableConfig(events);
+		expect(config.schema).toBe('analytics');
+		expect(config.indexes).toHaveLength(1);
+		expect(config.projections).toHaveLength(1);
+		expect(events.id.comment).toBe('event id');
+		const view = analytics.view('active').as((qb) => qb.select({ id: events.id }).from(events));
+		expect(getViewConfig(view).schema).toBe('analytics');
+		const materialized = analytics.materializedView('active_mv', { id: uint32().notNull() })
+			.engine(mergeTree())
+			.as(sql`select id from analytics.events`);
+		expect(getViewConfig(materialized)).toEqual(expect.objectContaining({
+			schema: 'analytics',
+			name: 'active_mv',
+			materialized: true,
+		}));
+		const db = drizzle.mock();
+		expect(db.select().from(events).toSQL().sql).toBe(
+			'select `id`, `name` from `analytics`.`events`',
+		);
+		expect(db.select({ id: view.id }).from(view).toSQL().sql).toBe(
+			'select `id` from `analytics`.`active`',
+		);
+	});
+
+	test('cte, set operations, subquery alias and dynamic select sql', () => {
+		const db = drizzle.mock();
+		const sq = db.$with('sq').as(db.select({ id: users.id }).from(users).where(eq(users.id, 1)));
+		const withQuery = db.with(sq).select().from(sq);
+		expect(withQuery.toSQL().sql).toBe(
+			'with `sq` as (select `id` from `users` where `users`.`id` = {p0:Int64}) select `id` from `sq`',
+		);
+
+		const cteFromQb = db.$with('sq2').as((qb) => qb.select({ id: users.id }).from(users));
+		expect(db.with(cteFromQb).select().from(cteFromQb).toSQL().sql).toBe(
+			'with `sq2` as (select `id` from `users`) select `id` from `sq2`',
+		);
+
+		const unionQuery = db.select({ id: users.id }).from(users).unionAll(
+			db.select({ id: posts.id }).from(posts),
+		).orderBy(users.id).limit(5);
+		expect(unionQuery.toSQL().sql).toBe(
+			'select * from (select `id` from `users` union all select `id` from `posts`) order by `id` limit 5',
+		);
+
+		const standalone = union(
+			db.select({ id: users.id }).from(users),
+			db.select({ id: posts.id }).from(posts),
+		);
+		expect(standalone.toSQL().sql).toBe(
+			'select `id` from `users` union distinct select `id` from `posts`',
+		);
+		expect(intersect(
+			db.select({ id: users.id }).from(users),
+			db.select({ id: posts.id }).from(posts),
+		).toSQL().sql).toContain('intersect distinct');
+		expect(except(
+			db.select({ id: users.id }).from(users),
+			db.select({ id: posts.id }).from(posts),
+		).toSQL().sql).toContain('except distinct');
+
+		const sub = db.select({ id: users.id }).from(users).as('sub');
+		expect(db.select({ id: sub.id }).from(sub).toSQL().sql).toBe(
+			'select `id` from (select `id` from `users`) `sub`',
+		);
+
+		const aliased = alias(users, 'u');
+		expect(db.select({ id: aliased.id }).from(aliased).toSQL().sql).toBe(
+			'select `id` from `users` `u`',
+		);
+
+		const dynamic = db.select({ id: users.id }).from(users).where(eq(users.id, 1)).$dynamic();
+		expect(dynamic.toSQL().sql).toBe('select `id` from `users` where `users`.`id` = {p0:Int64}');
+		void unionAll;
+	});
+
+	test('parameter type inference for complex values', () => {
+		const dialect = new ClickHouseDialect();
+		expect(dialect.sqlToQuery(sql`select ${sql.param([1, 2])}`).sql).toBe('select {p0:Array(Int64)}');
+		expect(dialect.sqlToQuery(sql`select ${sql.param([1, null])}`).sql).toBe('select {p0:Array(Nullable(Int64))}');
+		expect(dialect.sqlToQuery(sql`select ${true}`).sql).toBe('select {p0:Bool}');
+		expect(dialect.sqlToQuery(sql`select ${new Date(0)}`).sql).toBe('select {p0:DateTime64(3)}');
+		expect(
+			dialect.sqlToQuery(sql`select ${new Map([['a', 1]])}`).sql,
+		).toBe('select {p0:Map(String, Int64)}');
+		const query = drizzle.mock().select().from(users).where(inArray(users.id, [1, 2])).toSQL();
+		expect(query.sql).toBe('select `id`, `name`, `nickname`, `tags`, `visits`, `createdAt` from `users` where `users`.`id` in ({p0:Int64}, {p1:Int64})');
+		expect(query.params).toEqual([1, 2]);
 	});
 });

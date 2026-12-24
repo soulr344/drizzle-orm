@@ -2,6 +2,8 @@ import { sql } from 'drizzle-orm';
 import {
 	aggregateFunction,
 	array,
+	clickhouseIndex,
+	clickhouseProjection,
 	bFloat16,
 	bool,
 	clickhouseMaterializedView,
@@ -55,6 +57,7 @@ import {
 	variant,
 } from 'drizzle-orm/clickhouse-core';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { fromDatabase } from 'src/dialects/clickhouse/introspect';
 import { diff, diffIntrospect, prepareTestDatabase, push, TestDatabase } from './mocks';
 
 // @vitest-environment-options {"max-concurrency":1}
@@ -416,4 +419,94 @@ test('engines without key clauses omit ORDER BY', async () => {
 		'CREATE TABLE `mem_t` (\n\t`id` UInt32\n) ENGINE = Memory();',
 		'CREATE TABLE `log_t` (\n\t`id` UInt32\n) ENGINE = Log();',
 	]);
+});
+
+test('column comments, data skipping indexes and projections', async () => {
+	const t = clickhouseTable('idx_t', {
+		id: uint32().notNull(),
+		name: string().comment('user name'),
+		age: uint32(),
+	}, (x) => ({
+		engine: mergeTree(),
+		orderBy: [x.id],
+		indexes: [
+			clickhouseIndex('idx_name', x.name, 'bloom_filter(0.01)', 4),
+			clickhouseIndex('idx_age_expr', sql`${x.age} + 1`, 'minmax', 1),
+		],
+		projections: [
+			clickhouseProjection('p_by_name', sql`select name, count() group by name`),
+		],
+	}));
+	const { sqlStatements } = await push({ db, to: { t } });
+	expect(sqlStatements).toEqual([
+		'CREATE TABLE `idx_t` (\n'
+		+ '\t`id` UInt32,\n'
+		+ "\t`name` Nullable(String) COMMENT 'user name',\n"
+		+ '\t`age` Nullable(UInt32),\n'
+		+ '\tINDEX `idx_name` name TYPE bloom_filter(0.01) GRANULARITY 4,\n'
+		+ '\tINDEX `idx_age_expr` plus(age, 1) TYPE minmax GRANULARITY 1,\n'
+		+ '\tPROJECTION `p_by_name` (SELECT name, count() GROUP BY name)\n'
+		+ ') ENGINE = MergeTree()\n'
+		+ 'ORDER BY (id);',
+	]);
+
+	const introspected = await fromDatabase(db);
+	expect(introspected.columns.find((it) => it.name === 'name')?.comment).toBe('user name');
+	expect(introspected.indexes).toEqual([
+		expect.objectContaining({ table: 'idx_t', name: 'idx_age_expr', expression: 'plus(age, 1)', type: 'minmax', granularity: 1 }),
+		expect.objectContaining({ table: 'idx_t', name: 'idx_name', expression: 'name', type: 'bloom_filter(0.01)', granularity: 4 }),
+	]);
+	expect(introspected.projections).toEqual([
+		{ entityType: 'projections', table: 'idx_t', name: 'p_by_name', definition: 'SELECT name, count() GROUP BY name' },
+	]);
+
+	const changed = clickhouseTable('idx_t', {
+		id: uint32().notNull(),
+		name: string().comment('new comment'),
+		age: uint32(),
+	}, (x) => ({
+		engine: mergeTree(),
+		orderBy: [x.id],
+		indexes: [
+			clickhouseIndex('idx_name', x.name, 'bloom_filter(0.02)', 4),
+			clickhouseIndex('idx_age', x.age, 'minmax', 1),
+		],
+		projections: [
+			clickhouseProjection('p_by_age', sql`select age, count() group by age`),
+		],
+	}));
+	const { sqlStatements: altered } = await push({ db, to: { t: changed } });
+	expect(altered).toEqual([
+		"ALTER TABLE `idx_t` MODIFY COLUMN `name` Nullable(String) COMMENT 'new comment';",
+		'ALTER TABLE `idx_t` DROP INDEX `idx_age_expr`;',
+		'ALTER TABLE `idx_t` ADD INDEX `idx_age` age TYPE minmax GRANULARITY 1;',
+		'ALTER TABLE `idx_t` DROP INDEX `idx_name`;',
+		'ALTER TABLE `idx_t` ADD INDEX `idx_name` name TYPE bloom_filter(0.02) GRANULARITY 4;',
+		'ALTER TABLE `idx_t` DROP PROJECTION `p_by_name`;',
+		'ALTER TABLE `idx_t` ADD PROJECTION `p_by_age` (SELECT age, count() GROUP BY age);',
+	]);
+	expect(await db.query(`SELECT name FROM system.data_skipping_indices WHERE table = 'idx_t' ORDER BY name`)).toEqual([
+		{ name: 'idx_age' },
+		{ name: 'idx_name' },
+	]);
+	expect(await db.query(`SELECT name FROM system.projections WHERE table = 'idx_t'`)).toEqual([{ name: 'p_by_age' }]);
+});
+
+test('indexes, projections and column comments pull roundtrip', async () => {
+	const t = clickhouseTable('idx_roundtrip', {
+		id: uint32().notNull(),
+		name: string().comment('user name'),
+		age: uint32(),
+	}, (x) => ({
+		engine: mergeTree(),
+		orderBy: [x.id],
+		indexes: [
+			clickhouseIndex('idx_name', x.name, 'bloom_filter(0.01)', 4),
+			clickhouseIndex('idx_age_expr', sql`${x.age} + 1`, 'minmax', 1),
+		],
+		projections: [
+			clickhouseProjection('p_by_name', sql`select name, count() group by name`),
+		],
+	}));
+	await diffIntrospect(db, { t }, 'index_roundtrip');
 });

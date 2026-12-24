@@ -20,12 +20,13 @@ import { loadModule } from '../../utils/utils-node';
 import { findViewDependencies } from '../drizzle';
 import { entityKey } from '../utils';
 import type { EntityKey, SchemaMetadata } from '../utils';
-import type { Column, InterimSchema } from './ddl';
-import { makeColumn, makeTable, makeView } from './ddl';
+import type { Column, Index, InterimSchema, Projection } from './ddl';
+import { makeColumn, makeIndex, makeProjection, makeTable, makeView } from './ddl';
 import {
 	cleanDdlExpressionSql,
 	normalizeDefaultExpression,
 	normalizeExpression,
+	normalizeProjectionDefinition,
 	normalizeSettings,
 	normalizeType,
 	parseClickHouseType,
@@ -116,6 +117,8 @@ export const fromDrizzleSchema = (
 	const result: InterimSchema = {
 		tables: [],
 		columns: [],
+		indexes: [],
+		projections: [],
 		views: [],
 		viewColumns: [],
 	};
@@ -172,6 +175,33 @@ export const fromDrizzleSchema = (
 				defaultKind: column.defaultKind ?? null,
 				codec: columnCodecs(column),
 				ttl: column.ttl === undefined ? null : normalizeExpression(sqlExpression(column.ttl)),
+				comment: column.comment ?? null,
+			}));
+		}
+
+		for (const index of config.indexes ?? []) {
+			const expression = typeof index.expression === 'string'
+				? normalizeExpression(index.expression)
+				: is(index.expression, SQL)
+				? normalizeExpression(cleanDdlExpressionSql(sqlExpression(index.expression)))
+				: keyExpression(index.expression);
+			result.indexes.push(makeIndex({
+				table: config.name,
+				name: index.name,
+				expression,
+				type: index.type,
+				granularity: index.granularity,
+			}));
+		}
+
+		for (const projection of config.projections ?? []) {
+			const definition = is(projection.definition, SQL)
+				? normalizeProjectionDefinition(cleanDdlExpressionSql(sqlExpression(projection.definition)))
+				: normalizeProjectionDefinition(String(projection.definition));
+			result.projections.push(makeProjection({
+				table: config.name,
+				name: projection.name,
+				definition,
 			}));
 		}
 	}

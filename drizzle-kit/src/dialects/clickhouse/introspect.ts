@@ -2,11 +2,12 @@ import type { IntrospectStage, IntrospectStatus } from '../../cli/views';
 import type { DB } from '../../utils';
 import { splitExpressions } from '../../utils';
 import type { EntityFilter } from '../pull-utils';
-import type { Column, InterimSchema, View, ViewColumn } from './ddl';
-import { makeColumn, makeTable, makeView } from './ddl';
+import type { Column, Index, InterimSchema, Projection, View, ViewColumn } from './ddl';
+import { makeColumn, makeIndex, makeProjection, makeTable, makeView } from './ddl';
 import {
 	normalizeDefaultExpression,
 	normalizeExpression,
+	normalizeProjectionDefinition,
 	normalizeSettings,
 	normalizeType,
 	parseEngineFromFull,
@@ -280,6 +281,7 @@ type ColumnJoinRow = {
 	default_expression: string;
 	compression_codec: string;
 	create_table_query: string;
+	comment: string;
 };
 
 /** Columns of the given relations. When they are every relation of the catalog, no name list is sent. */
@@ -289,6 +291,7 @@ export const introspectDetails = async (
 	relations: TableListItem[],
 	progressCallback: ProgressCallback = () => {},
 	queryCallback: QueryCallback = () => {},
+	options: { includeIndexes?: boolean; includeProjections?: boolean } = {},
 ) => {
 	const relationKind = new Map<string, 'table' | 'view'>();
 	for (const it of catalog.relations) {
@@ -316,7 +319,8 @@ export const introspectDetails = async (
 				c.default_kind AS default_kind,
 				c.default_expression AS default_expression,
 				c.compression_codec AS compression_codec,
-				t.create_table_query AS create_table_query
+				t.create_table_query AS create_table_query,
+				c.comment AS comment
 			FROM system.columns AS c
 			INNER JOIN system.tables AS t
 				ON t.database = c.database AND t.name = c.table
@@ -347,12 +351,76 @@ export const introspectDetails = async (
 				defaultKind: parseDefaultKind(row.default_kind),
 				codec: parseCodec(row.compression_codec),
 				ttl: ttls.get(row.name) ?? null,
+				comment: row.comment ? row.comment : null,
 			}));
 		} else if (viewNames.has(row.table)) {
 			viewColumns.push({ view: row.table, name: row.name, type: normalizeType(row.type) });
 		}
 	}
 	progressCallback('columns', columns.length, 'done');
+
+	const includeIndexes = options.includeIndexes ?? true;
+	const includeProjections = options.includeProjections ?? true;
+	progressCallback('indexes', 0, 'fetching');
+	const indexRows = !includeIndexes || tableNames.size === 0 ? [] : await traced(
+		'indexes',
+		queryCallback,
+		db.query<{
+			table: string;
+			name: string;
+			type: string;
+			type_full: string;
+			expr: string;
+			granularity: number;
+		}>(`
+			SELECT table, name, type, type_full, expr, granularity
+			FROM system.data_skipping_indices
+			WHERE database = ${sqlString(catalog.database)}${
+			everyRelation ? '' : ` AND table IN (${sqlList([...tableNames])})`
+		}
+			ORDER BY table, name
+		`),
+	);
+	const indexes: Index[] = [];
+	for (const row of indexRows) {
+		if (!tableNames.has(row.table)) continue;
+		indexes.push(makeIndex({
+			table: row.table,
+			name: row.name,
+			expression: normalizeExpression((row.expr ?? '').trim()),
+			type: (row.type_full || row.type || '').trim(),
+			granularity: Number(row.granularity ?? 1),
+		}));
+	}
+	progressCallback('indexes', indexes.length, 'done');
+
+	progressCallback('projections', 0, 'fetching');
+	const projectionRows = !includeProjections || tableNames.size === 0 ? [] : await traced(
+		'projections',
+		queryCallback,
+		db.query<{
+			table: string;
+			name: string;
+			query: string;
+		}>(`
+			SELECT table, name, query
+			FROM system.projections
+			WHERE database = ${sqlString(catalog.database)}${
+			everyRelation ? '' : ` AND table IN (${sqlList([...tableNames])})`
+		}
+			ORDER BY table, name
+		`),
+	);
+	const projections: Projection[] = [];
+	for (const row of projectionRows) {
+		if (!tableNames.has(row.table)) continue;
+		projections.push(makeProjection({
+			table: row.table,
+			name: row.name,
+			definition: normalizeProjectionDefinition((row.query ?? '').trim()),
+		}));
+	}
+	progressCallback('projections', projections.length, 'done');
 
 	progressCallback('views', 0, 'fetching');
 	const viewRows = viewNames.size === 0 ? [] : await traced(
@@ -412,6 +480,8 @@ export const introspectDetails = async (
 
 	return {
 		columns,
+		indexes,
+		projections,
 		views,
 		viewColumns,
 	};
@@ -425,14 +495,14 @@ export const fromDatabase = async (
 	queryCallback: QueryCallback = () => {},
 ): Promise<InterimSchema> => {
 	const catalog = await introspectCatalog(db, database, filter, progressCallback, queryCallback);
-	const { columns, views, viewColumns } = await introspectDetails(
+	const { columns, indexes, projections, views, viewColumns } = await introspectDetails(
 		db,
 		catalog,
 		catalog.relations,
 		progressCallback,
 		queryCallback,
 	);
-	return { tables: catalog.tables, columns, views, viewColumns };
+	return { tables: catalog.tables, columns, indexes, projections, views, viewColumns };
 };
 
 export const fromDatabaseForDrizzle = async (
@@ -449,6 +519,8 @@ export const fromDatabaseForDrizzle = async (
 	return {
 		tables: schema.tables.filter((it) => it.name !== table),
 		columns: schema.columns.filter((it) => it.table !== table),
+		indexes: schema.indexes.filter((it) => it.table !== table),
+		projections: schema.projections.filter((it) => it.table !== table),
 		views: schema.views.filter((it) => it.name !== table),
 		viewColumns: schema.viewColumns.filter((it) => it.view !== table),
 	};

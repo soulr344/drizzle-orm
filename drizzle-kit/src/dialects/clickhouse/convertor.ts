@@ -1,5 +1,5 @@
 import type { Simplify } from '../../utils';
-import type { Column, TableFull, View } from './ddl';
+import type { Column, Index, Projection, TableFull, View } from './ddl';
 import {
 	engineSupportsKeyClauses,
 	escapeForSqlLiteral,
@@ -42,14 +42,28 @@ export const columnDefinition = (column: Column): string => {
 	if (column.ttl) {
 		sql += ` TTL ${column.ttl}`;
 	}
+	if (column.comment !== null && column.comment !== undefined && column.comment !== '') {
+		sql += ` COMMENT '${escapeForSqlLiteral(column.comment)}'`;
+	}
 	return sql;
 };
 
 const sameStringArray = (a: string[], b: string[]): boolean =>
 	a.length === b.length && a.every((it, i) => it === b[i]);
 
+export const indexDefinition = (index: Index): string =>
+	`INDEX ${quoteName(index.name)} ${index.expression} TYPE ${index.type} GRANULARITY ${index.granularity}`;
+
+export const projectionDefinition = (projection: Projection): string =>
+	`PROJECTION ${quoteName(projection.name)} (${projection.definition})`;
+
 const createTable = (table: TableFull): string[] => {
-	const columns = table.columns.map((it) => `\t${columnDefinition(it)}`).join(',\n');
+	const columnDefs = [
+		...table.columns.map((it) => `\t${columnDefinition(it)}`),
+		...(table.indexes ?? []).map((it) => `\t${indexDefinition(it)}`),
+		...(table.projections ?? []).map((it) => `\t${projectionDefinition(it)}`),
+	].join(',\n');
+	const columns = columnDefs;
 	const engine = table.engine ?? 'MergeTree';
 	const args = table.engineArgs.length > 0 ? `(${table.engineArgs.join(', ')})` : '()';
 	const orderBy = table.orderBy.length > 0 ? table.orderBy : ['tuple()'];
@@ -214,6 +228,12 @@ const convertors = [
 		return `ALTER TABLE ${quoteName(st.column.table)} MODIFY COLUMN ${columnDefinition(st.column)};`;
 	}),
 	convertor('alter_table', (st) => alterTable(st.diff as unknown as Record<string, unknown>)),
+	convertor('add_index', (st) => `ALTER TABLE ${quoteName(st.index.table)} ADD ${indexDefinition(st.index)};`),
+	convertor('drop_index', (st) => `ALTER TABLE ${quoteName(st.index.table)} DROP INDEX ${quoteName(st.index.name)};`),
+	convertor('add_projection', (st) =>
+		`ALTER TABLE ${quoteName(st.projection.table)} ADD ${projectionDefinition(st.projection)};`),
+	convertor('drop_projection', (st) =>
+		`ALTER TABLE ${quoteName(st.projection.table)} DROP PROJECTION ${quoteName(st.projection.name)};`),
 	convertor('create_view', (st) => createView(st.view)),
 	convertor('drop_view', (st) => dropViewSql(st.view)),
 	convertor('rename_view', (st) => `RENAME TABLE ${quoteName(st.from)} TO ${quoteName(st.to)};`),

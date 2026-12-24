@@ -49,6 +49,14 @@ export const ddlDiff = async (
 			where: { table: renamed.from.name },
 			set: { table: renamed.to.name },
 		});
+		ddl1.indexes.update({
+			where: { table: renamed.from.name },
+			set: { table: renamed.to.name },
+		});
+		ddl1.projections.update({
+			where: { table: renamed.from.name },
+			set: { table: renamed.to.name },
+		});
 	}
 
 	const columnsDiff = diff(ddl1, ddl2, 'columns').filter((it) =>
@@ -172,6 +180,38 @@ export const ddlDiff = async (
 		return prepareStatement('alter_table', { diff: it, table: it.$right as Table });
 	});
 
+	const indexDiff = diff(ddl1, ddl2, 'indexes');
+	const indexCreates = indexDiff
+		.filter((it) => it.$diffType === 'create' && !createdTables.some((table) => table.name === it.table))
+		.map((it) => prepareStatement('add_index', { index: it as any }));
+	const indexDrops = indexDiff
+		.filter((it) => it.$diffType === 'drop' && !deletedTables.some((table) => table.name === it.table))
+		.map((it) => prepareStatement('drop_index', { index: it as any }));
+	const indexAlters = diff.alters(ddl1, ddl2, 'indexes')
+		.filter((it) =>
+			!createdTables.some((table) => table.name === it.$right.table)
+			&& !deletedTables.some((table) => table.name === it.$left.table)
+		).flatMap((it) => [
+			prepareStatement('drop_index', { index: it.$left as any }),
+			prepareStatement('add_index', { index: it.$right as any }),
+		]);
+
+	const projectionDiff = diff(ddl1, ddl2, 'projections');
+	const projectionCreates = projectionDiff
+		.filter((it) => it.$diffType === 'create' && !createdTables.some((table) => table.name === it.table))
+		.map((it) => prepareStatement('add_projection', { projection: it as any }));
+	const projectionDrops = projectionDiff
+		.filter((it) => it.$diffType === 'drop' && !deletedTables.some((table) => table.name === it.table))
+		.map((it) => prepareStatement('drop_projection', { projection: it as any }));
+	const projectionAlters = diff.alters(ddl1, ddl2, 'projections')
+		.filter((it) =>
+			!createdTables.some((table) => table.name === it.$right.table)
+			&& !deletedTables.some((table) => table.name === it.$left.table)
+		).flatMap((it) => [
+			prepareStatement('drop_projection', { projection: it.$left as any }),
+			prepareStatement('add_projection', { projection: it.$right as any }),
+		]);
+
 	const statements = [
 		...new Set([
 			...createTableStatements,
@@ -183,6 +223,12 @@ export const ddlDiff = async (
 			...addColumnStatements,
 			...dropColumnStatements,
 			...alterTableStatements,
+			...indexDrops,
+			...indexCreates,
+			...indexAlters,
+			...projectionDrops,
+			...projectionCreates,
+			...projectionAlters,
 			...renameViewStatements,
 			...alterViewStatements,
 			...sortCreateViews(createViewStatements, $metadata?.viewDependencies),

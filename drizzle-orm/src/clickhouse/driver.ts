@@ -32,7 +32,7 @@ export { ClickHouseDatabase } from '~/clickhouse-core/db.ts';
 
 export class ClickHouseJsDatabase<
 	TRelations extends AnyRelations = EmptyRelations,
-> extends ClickHouseDatabaseBase<ClickHouseJsQueryResultHKT> {
+> extends ClickHouseDatabaseBase<ClickHouseJsQueryResultHKT, TRelations> {
 	static override readonly [entityKind]: string = 'ClickHouseJsDatabase';
 
 	declare readonly _: {
@@ -61,7 +61,8 @@ function construct<
 
 	const driver = new ClickHouseJsDriver(client, dialect, { logger });
 	const session = driver.createSession();
-	const db = new ClickHouseJsDatabase<TRelations>(dialect, session);
+	const relations = config.relations ?? {} as TRelations;
+	const db = new ClickHouseJsDatabase<TRelations>(dialect, session, relations);
 	(<any> db).$client = client;
 
 	return db as any;

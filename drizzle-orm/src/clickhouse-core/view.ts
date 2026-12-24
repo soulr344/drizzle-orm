@@ -288,6 +288,21 @@ export function clickhouseViewWithCasing(casing: Casing | undefined): ClickHouse
 
 export const clickhouseView = clickhouseViewWithCasing(undefined);
 
+export function clickhouseMaterializedViewWithSchema<
+	TName extends string,
+	TSchema extends string | undefined = undefined,
+>(
+	name: TName,
+	schema: TSchema,
+	columns?: Record<string, ColumnBuilderBase>,
+	casing?: Casing,
+): ViewBuilder<TName, TSchema> | ManualViewBuilder<TName, Record<string, ColumnBuilderBase>, TSchema> {
+	if (columns) {
+		return new ManualViewBuilder(name, columns, schema, casing).materialized();
+	}
+	return new ViewBuilder<TName, TSchema>(name, schema).materialized();
+}
+
 export function clickhouseMaterializedView<TName extends string, TSchema extends string | undefined = undefined>(
 	name: TName,
 ): ViewBuilder<TName, TSchema> {

@@ -198,6 +198,77 @@ export function nested(a: string | Record<string, ClickHouseColumnBuilder>, b?: 
 }
 
 /* ---------------------------------------------------------------------------
+ * QBit
+ * ------------------------------------------------------------------------- */
+
+export interface ClickHouseQBitConfig<TInner extends ClickHouseColumnBuilder = ClickHouseColumnBuilder> {
+	inner: TInner;
+	dimensions: number;
+}
+
+export class ClickHouseQBitBuilder<
+	T extends ColumnBuilderBaseConfig<'custom'>,
+	TInner extends ClickHouseColumnBuilder,
+> extends ClickHouseColumnBuilder<T, ClickHouseQBitConfig<TInner>> {
+	static override readonly [entityKind]: string = 'ClickHouseQBitBuilder';
+
+	constructor(name: string, inner: TInner, dimensions: number) {
+		super(name, 'custom', 'QBit');
+		this.config.inner = inner.notNull() as TInner;
+		this.config.dimensions = dimensions;
+	}
+
+	/** @internal */
+	override build(table: ClickHouseTable) {
+		return new ClickHouseQBit(table, {
+			...this.config,
+			innerColumn: this.config.inner.build(table) as ClickHouseColumn,
+		} as any);
+	}
+}
+
+export class ClickHouseQBit<
+	T extends ColumnBaseConfig<'custom'>,
+	TInner extends ClickHouseColumnBuilder,
+> extends ClickHouseColumn<T, ClickHouseQBitConfig<TInner> & { innerColumn: ClickHouseColumn }> {
+	static override readonly [entityKind]: string = 'ClickHouseQBit';
+
+	override getSQLType(): string {
+		return `QBit(${this.config.innerColumn.getSQLType()}, ${this.config.dimensions})`;
+	}
+}
+
+export function qbit<TName extends string, TInner extends ClickHouseColumnBuilder>(
+	name: TName,
+	inner: TInner,
+	dimensions: number,
+): ClickHouseQBitBuilder<{
+	name: TName;
+	dataType: 'custom';
+	data: unknown;
+	driverParam: unknown;
+}, TInner>;
+export function qbit<TInner extends ClickHouseColumnBuilder>(
+	inner: TInner,
+	dimensions: number,
+): ClickHouseQBitBuilder<{
+	name: '';
+	dataType: 'custom';
+	data: unknown;
+	driverParam: unknown;
+}, TInner>;
+export function qbit(
+	a: string | ClickHouseColumnBuilder,
+	b: ClickHouseColumnBuilder | number,
+	c?: number,
+) {
+	const name = typeof a === 'string' ? a : '';
+	const inner = (typeof a === 'string' ? b : a) as ClickHouseColumnBuilder;
+	const dimensions = (typeof a === 'string' ? c : b) as number;
+	return new ClickHouseQBitBuilder(name, inner, dimensions);
+}
+
+/* ---------------------------------------------------------------------------
  * Geo types
  * ------------------------------------------------------------------------- */
 
@@ -207,6 +278,14 @@ export function point() {
 
 export function ring() {
 	return new ClickHouseGeoBuilder('Ring') as ClickHouseGeoBuilder<'Ring'>;
+}
+
+export function lineString() {
+	return new ClickHouseGeoBuilder('LineString') as ClickHouseGeoBuilder<'LineString'>;
+}
+
+export function multiLineString() {
+	return new ClickHouseGeoBuilder('MultiLineString') as ClickHouseGeoBuilder<'MultiLineString'>;
 }
 
 export function polygon() {

@@ -1,6 +1,7 @@
 import { entityKind } from '~/entity.ts';
 import { QueryPromise } from '~/query-promise.ts';
 import type { Query, SQL, SQLWrapper } from '~/sql/sql.ts';
+import type { Subquery } from '~/subquery.ts';
 import type { ClickHouseDialect } from '../dialect.ts';
 import type {
 	ClickHouseAsyncPreparedQuery,
@@ -14,6 +15,7 @@ import type { ClickHouseTable } from '../table.ts';
 export interface ClickHouseDeleteConfig {
 	where?: SQL | undefined;
 	table: ClickHouseTable;
+	withList?: Subquery[];
 }
 
 export type ClickHouseDeletePrepare<TQueryResult extends ClickHouseQueryResultHKT> = ClickHouseAsyncPreparedQuery<
@@ -45,9 +47,10 @@ export class ClickHouseDeleteBase<
 		table: TTable,
 		private session: ClickHouseSession,
 		private dialect: ClickHouseDialect,
+		withList?: Subquery[],
 	) {
 		super();
-		this.config = { table };
+		this.config = { table, withList };
 	}
 
 	where(where: SQL | undefined): this {
@@ -77,5 +80,9 @@ export class ClickHouseDeleteBase<
 
 	override execute(placeholderValues?: Record<string, unknown>): Promise<ClickHouseQueryResultKind<TQueryResult, never>> {
 		return this._prepare().execute(placeholderValues);
+	}
+
+	$dynamic(): this {
+		return this;
 	}
 }

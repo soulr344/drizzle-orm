@@ -16,6 +16,7 @@ export interface ClickHouseColumnExtraConfig {
 	codec?: string[];
 	ttl?: SQL;
 	defaultKind?: 'materialized' | 'alias' | 'ephemeral';
+	comment?: string;
 }
 
 export abstract class ClickHouseColumnBuilder<
@@ -34,6 +35,11 @@ export abstract class ClickHouseColumnBuilder<
 
 	ttl(ttl: SQL): this {
 		this.config.ttl = ttl;
+		return this;
+	}
+
+	comment(comment: string): this {
+		this.config.comment = comment;
 		return this;
 	}
 
@@ -99,6 +105,10 @@ export abstract class ClickHouseColumn<
 
 	get defaultKind(): 'materialized' | 'alias' | 'ephemeral' | undefined {
 		return this.config.defaultKind;
+	}
+
+	get comment(): string | undefined {
+		return this.config.comment;
 	}
 
 	protected withNullability(type: string): string {

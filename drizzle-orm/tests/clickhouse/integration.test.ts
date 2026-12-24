@@ -4,13 +4,17 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import {
 	array,
+	bool,
+	clickhouseSchema,
 	clickhouseTable,
 	dateTime64,
+	int64,
 	mergeTree,
 	string,
 	uint32,
 	uint64,
 } from '~/clickhouse-core/index.ts';
+import { inArray } from '~/sql/expressions/index.ts';
 import { drizzle } from '~/clickhouse/driver.ts';
 import { migrate } from '~/clickhouse/migrator.ts';
 import { eq } from '~/sql/expressions/index.ts';
@@ -130,4 +134,94 @@ describeDb('clickhouse integration', () => {
 		// running again is a no-op
 		await migrate(db, { migrationsFolder: folder });
 	});
+
+	test('cte, set operators and subqueries', async () => {
+		await db.execute(sql`drop table if exists m0_set`);
+		await db.execute(sql`create table m0_set (id UInt32) engine = MergeTree order by id`);
+		const nums = clickhouseTable('m0_set', { id: uint32().notNull() }, (t) => ({
+			engine: mergeTree(),
+			orderBy: [t.id],
+		}));
+		await db.insert(nums).values([{ id: 1 }, { id: 2 }, { id: 2 }]);
+
+		const sq = db.$with('m0_sq').as(
+			db.select({ id: nums.id }).from(nums).where(eq(nums.id, 1)),
+		);
+		expect(await db.with(sq).select().from(sq)).toEqual([{ id: 1 }]);
+
+		const unionAllRows = await db
+			.select({ id: nums.id })
+			.from(nums)
+			.where(eq(nums.id, 1))
+			.unionAll(db.select({ id: nums.id }).from(nums).where(eq(nums.id, 2)))
+			.orderBy(nums.id)
+			.limit(10);
+		expect(unionAllRows).toEqual([{ id: 1 }, { id: 2 }, { id: 2 }]);
+
+		const unionRows = await db
+			.select({ id: nums.id })
+			.from(nums)
+			.union(db.select({ id: nums.id }).from(nums))
+			.orderBy(nums.id);
+		expect(unionRows).toEqual([{ id: 1 }, { id: 2 }]);
+
+		const intersectRows = await db
+			.select({ id: nums.id })
+			.from(nums)
+			.where(eq(nums.id, 1))
+			.intersect(db.select({ id: nums.id }).from(nums).where(eq(nums.id, 1)));
+		expect(intersectRows).toEqual([{ id: 1 }]);
+
+		const exceptRows = await db
+			.select({ id: nums.id })
+			.from(nums)
+			.except(db.select({ id: nums.id }).from(nums).where(eq(nums.id, 1)));
+		expect(exceptRows).toEqual([{ id: 2 }]);
+
+		const sq2 = db.select({ id: nums.id }).from(nums).where(eq(nums.id, 2)).as('m0_sq2');
+		const subRows = await db.select({ id: sq2.id }).from(sq2).orderBy(sq2.id).limit(1);
+		expect(subRows).toEqual([{ id: 2 }]);
+	});
+
+	test('schema helper and parameter inference', async () => {
+		await db.execute(sql`drop database if exists m0_analytics`);
+		await db.execute(sql`create database m0_analytics`);
+		const analytics = clickhouseSchema('m0_analytics');
+		const events = analytics.table('events', {
+			id: uint32().notNull(),
+			active: bool().notNull(),
+			values: array(int64().notNull()),
+			createdAt: dateTime64().notNull(),
+		}, (t) => ({
+			engine: mergeTree(),
+			orderBy: [t.id],
+		}));
+		await db.execute(sql`create table m0_analytics.events (id UInt32, active Bool, values Array(Int64), createdAt DateTime64(3)) engine = MergeTree order by id`);
+		await db.insert(events).values({
+			id: 1,
+			active: true,
+			values: [10, 20],
+			createdAt: '2024-01-02 03:04:05',
+		});
+		await db.insert(events).values({
+			id: 2,
+			active: false,
+			values: [30],
+			createdAt: '2024-01-03 03:04:05',
+		});
+		const rows = await db
+			.select({ id: events.id })
+			.from(events)
+			.where(eq(events.active, true))
+			.orderBy(events.id);
+		expect(rows).toEqual([{ id: 1 }]);
+		const byIds = await db
+			.select({ id: events.id })
+			.from(events)
+			.where(inArray(events.id, [1, 2]))
+			.orderBy(events.id);
+		expect(byIds).toEqual([{ id: 1 }, { id: 2 }]);
+		await db.execute(sql`drop database m0_analytics`);
+	});
+
 });

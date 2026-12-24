@@ -62,7 +62,52 @@ export const users = clickhouseTable('users', {
 }));
 ```
 
-The third argument can return `engine`, `orderBy`, `partitionBy`, `primaryKey`, `sampleBy`, `ttl`, `settings` and `comment`. Engine helpers live in `clickhouse-core`: `mergeTree()`, `replacingMergeTree()`, `summingMergeTree()`, `aggregatingMergeTree()`, `collapsingMergeTree()`, `memory()`, `log()`, or a generic `engine('Distributed', ...args)`.
+The third argument can return `engine`, `orderBy`, `partitionBy`, `primaryKey`, `sampleBy`, `ttl`, `settings`, `comment`, `indexes` and `projections`. Engine helpers live in `clickhouse-core`: the MergeTree family (`mergeTree`, `replacingMergeTree`, `summingMergeTree`, `aggregatingMergeTree`, `collapsingMergeTree`, `versionedCollapsingMergeTree`, `graphiteMergeTree` and their `replicated*` variants), `memory`, `log`, `tinyLog`, `stripeLog`, `merge`, `distributed`, `buffer`, `nullEngine`, `set`, `join`, `file`, or a generic `engine('Distributed', ...args)`.
+
+Data-skipping indexes, projections and column comments are part of the schema and are tracked by `drizzle-kit`:
+
+```typescript
+import { sql } from 'drizzle-orm';
+import {
+  clickhouseIndex,
+  clickhouseProjection,
+  clickhouseTable,
+  mergeTree,
+  string,
+  uint32,
+} from 'drizzle-orm/clickhouse-core';
+
+export const events = clickhouseTable('events', {
+  id: uint32().notNull(),
+  name: string().comment('event name'),
+  age: uint32(),
+}, (t) => ({
+  engine: mergeTree(),
+  orderBy: [t.id],
+  indexes: [
+    clickhouseIndex('idx_name', t.name, 'bloom_filter(0.01)', 4),
+    clickhouseIndex('idx_age', sql`${t.age} + 1`, 'minmax', 1),
+  ],
+  projections: [
+    clickhouseProjection('p_by_name', sql`SELECT name, count() GROUP BY name`),
+  ],
+}));
+```
+
+To use an explicit ClickHouse database, create a schema helper:
+
+```typescript
+import { clickhouseSchema } from 'drizzle-orm/clickhouse-core';
+
+const analytics = clickhouseSchema('analytics');
+export const pageViews = analytics.table('page_views', { id: uint32().notNull() }, (t) => ({
+  engine: mergeTree(),
+  orderBy: [t.id],
+}));
+export const activeViews = analytics.view('active_views').as((qb) =>
+  qb.select({ id: pageViews.id }).from(pageViews)
+);
+```
 
 Use `clickhouseTableCreator` to customize table names, for example to add a database prefix:
 
@@ -117,12 +162,12 @@ export const legacyView = clickhouseView('legacy_view', {
 | Strings | `string` `fixedString({ length })` `lowCardinality(inner)` `uuid` `ipv4` `ipv6` |
 | Enums | `enum8({ name: value })` `enum16({ name: value })` |
 | Dates and times | `date` `date32` `dateTime({ timezone })` `dateTime64({ precision, timezone })` `time` `time64({ precision })` |
-| Composite | `array(inner)` `map(key, value)` `tuple(...)` `nested({ field: type })` `variant(...)` `dynamic` `nothing` `json()` |
+| Composite | `array(inner)` `map(key, value)` `tuple(...)` `nested({ field: type })` `variant(...)` `dynamic` `nothing` `json()` `qbit(inner, dimensions)` |
 | Aggregate | `simpleAggregateFunction(name, inner)` `aggregateFunction(name, ...inners)` |
-| Geo | `point` `ring` `polygon` `multiPolygon` |
+| Geo | `point` `ring` `lineString` `multiLineString` `polygon` `multiPolygon` |
 | Escape hatch | `customType({ dataType, toDriver, fromDriver })` |
 
-Column modifiers: `.notNull()`, `.default(value)`, `.$defaultFn(fn)`, `.codec('ZSTD(1)')`, `.ttl(expr)`, `.materialized(expr)`, `.alias(expr)`, `.ephemeral()`.
+Column modifiers: `.notNull()`, `.default(value)`, `.$defaultFn(fn)`, `.codec('ZSTD(1)')`, `.ttl(expr)`, `.materialized(expr)`, `.alias(expr)`, `.ephemeral()`, `.comment('...')`.
 
 ### Nullability
 
@@ -133,11 +178,12 @@ string();            // Nullable(String)
 string().notNull();  // String
 ```
 
-Composite types (`Array`, `Map`, `Tuple`) cannot themselves be `Nullable` in ClickHouse, so nullability is applied to their elements:
+Composite types (`Array`, `Map`, `Tuple`) cannot themselves be `Nullable` in ClickHouse, so nullability is applied to their elements. Aggregate function types (`AggregateFunction`, `SimpleAggregateFunction`) are never wrapped in `Nullable`:
 
 ```typescript
 array(string());             // Array(Nullable(String))
 array(string().notNull());   // Array(String)
+aggregateFunction('uniq', uint32().notNull()); // AggregateFunction(uniq, UInt32)
 ```
 
 ## Queries
@@ -159,7 +205,7 @@ const rows = await db
 const total = await db.$count(users);
 ```
 
-`selectDistinct`, `innerJoin`, `rightJoin`, `fullJoin` and `crossJoin` are also available. ClickHouse functions are used through the `sql` template:
+`selectDistinct`, `innerJoin`, `rightJoin`, `fullJoin` and `crossJoin` are also available, and outer-joined columns are typed nullable. `.as(alias)` creates a subquery and `$dynamic()` returns a dynamically typed builder. ClickHouse functions are used through the `sql` template:
 
 ```typescript
 const perMonth = await db
@@ -167,6 +213,66 @@ const perMonth = await db
   .from(users)
   .groupBy(sql`toStartOfMonth(${users.createdAt})`);
 ```
+
+### CTEs, set operations and subqueries
+
+```typescript
+const cte = db.$with('active').as(
+  db.select({ id: users.id }).from(users).where(eq(users.visits, 1))
+);
+const rows = await db.with(cte).select().from(cte);
+
+const combined = await db
+  .select({ id: users.id })
+  .from(users)
+  .unionAll(db.select({ id: posts.id }).from(posts))
+  .orderBy(users.id)
+  .limit(10);
+
+const sub = db.select({ id: users.id }).from(users).as('sub');
+const fromSub = await db.select({ id: sub.id }).from(sub).orderBy(sub.id);
+```
+
+`union`, `unionAll`, `intersect`, `intersectAll`, `except` and `exceptAll` are also exported as standalone functions from `clickhouse-core`. ClickHouse allows a leading `WITH` on `SELECT` and `INSERT ... SELECT`; mutations (`ALTER TABLE ... UPDATE` / `DELETE`) do not accept a leading `WITH` clause, so use subqueries in their `where` conditions instead.
+
+### Relational queries
+
+`db.query.*` is available with relations created by `defineRelations`:
+
+```typescript
+import { defineRelations } from 'drizzle-orm';
+
+export const relations = defineRelations({ users, posts }, (r) => ({
+  users: {
+    posts: r.many.posts(),
+  },
+  posts: {
+    author: r.one.users({ from: r.posts.userId, to: r.users.id }),
+  },
+}));
+
+const db = drizzle(url, { relations });
+
+const usersWithPosts = await db.query.users.findMany({
+  where: { name: { like: 'A%' } },
+  columns: { id: true, name: true },
+  with: {
+    posts: {
+      columns: { id: true, title: true },
+      orderBy: { id: 'desc' },
+      limit: 5,
+    },
+  },
+  orderBy: { id: 'asc' },
+});
+
+const post = await db.query.posts.findFirst({
+  where: { id: 1 },
+  with: { author: true },
+});
+```
+
+Relational queries support filters (including filters through relations), `columns`, `extras`, nested `with` selections, `orderBy`, `offset`, `limit`, junction/through relations and optional `one` relations. Nested results are assembled by ClickHouse scalar/array JSON expressions and decoded by Drizzle's relational row mapper.
 
 ### Insert
 
@@ -241,9 +347,9 @@ npx drizzle-kit up         # upgrade an older (0.x / v1 snapshot format) migrati
 npx drizzle-kit export     # print the schema DDL
 ```
 
-`generate` and the snapshots cover tables, columns, defaults, codecs, TTLs, engines, keys, settings, comments, views and materialized views. `push` compares expressions through ClickHouse itself, so expression rewrites (for example `id+1` to `plus(id, 1)`) do not cause spurious changes.
+`generate` and the snapshots cover tables, columns (including comments), defaults, codecs, TTLs, engines, keys, settings, comments, data-skipping indexes, projections, views and materialized views. `push` compares expressions through ClickHouse itself, so expression rewrites (for example `id+1` to `plus(id, 1)`) do not cause spurious changes.
 
-ClickHouse cannot alter every table property in place. Changing a table's `engine`, `partitionBy`, `primaryKey`, `orderBy` or `sampleBy` in `push` produces a warning comment instead of an `ALTER` - recreate the table manually when that change is required. Settings, table TTL, table comment and columns (add, drop, rename, modify) are altered in place. View definition changes are detected by `generate` but ignored by `push`, because ClickHouse normalizes stored view SQL.
+ClickHouse cannot alter every table property in place. Changing a table's `engine`, `partitionBy`, `primaryKey`, `orderBy` or `sampleBy` in `push` produces a warning comment instead of an `ALTER` - recreate the table manually when that change is required. Settings, table TTL, table comment, column comments and columns (add, drop, rename, modify), data-skipping indexes and projections are altered in place. View definition changes are detected by `generate` but ignored by `push`, because ClickHouse normalizes stored view SQL.
 
 Tables and views with an explicit ClickHouse database (`schema`) are skipped by `drizzle-kit`, which works against the database configured in `dbCredentials` (or in the connection URL).
 
@@ -253,9 +359,8 @@ Tables and views with an explicit ClickHouse database (`schema`) are skipped by 
 - **No foreign keys, unique constraints or enforced primary keys.** In ClickHouse the `PRIMARY KEY` clause only affects the sorting index.
 - **No `RETURNING`.** Insert/update/delete do not return rows (`INSERT ... RETURNING` only exists in very recent ClickHouse versions and is not exposed).
 - **No `ON CONFLICT` / `ON DUPLICATE KEY`.** Deduplication is handled by table engines such as `ReplacingMergeTree`.
-- **No relational queries (`db.query.*`) yet.**
 - **No `LATERAL` joins, index hints or `FOR UPDATE`.**
-- **No CTEs (`$with`/`with`) yet.**
-- **Column comments and data-skipping indexes are not represented** in the schema or `drizzle-kit`.
+- **No leading `WITH` on mutations.** ClickHouse supports CTEs on `SELECT` and `INSERT ... SELECT`, but not on `ALTER TABLE ... UPDATE` or `DELETE`; use subqueries there.
+- **`nested()` stays a composite column** in the ORM (`Nested(a UInt32, b String)`). `drizzle-kit` follows ClickHouse's flattened storage (`n.a Array(UInt32)`, `n.b Array(String)`) when generating DDL and snapshots.
 - `drizzle-kit` works with the connection's database (one ClickHouse database per config); schema-qualified tables and views are skipped.
 - `drizzle-kit push` cannot alter table engines, partition/sort/primary/sample keys in place; see [drizzle-kit](#drizzle-kit).
