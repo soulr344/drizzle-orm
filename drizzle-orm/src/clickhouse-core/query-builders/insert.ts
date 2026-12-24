@@ -8,6 +8,7 @@ import { Table } from '~/table.ts';
 import { getTableName, type InferInsertModel } from '~/table.ts';
 import { haveSameKeys } from '~/utils.ts';
 import type { AnyClickHouseColumn, ClickHouseColumn } from '../columns/common.ts';
+import { ClickHouseNested } from '../columns/complex.ts';
 import type { ClickHouseDialect } from '../dialect.ts';
 import type {
 	ClickHouseAsyncPreparedQuery,
@@ -165,6 +166,15 @@ export class ClickHouseInsert<
 		const columns = table[Table.Symbol.Columns];
 		const values: Record<string, unknown>[] = [];
 
+		const containsJsonUnsafeValue = (value: unknown): boolean => {
+			if (typeof value === 'bigint' || value instanceof Date) return true;
+			if (Array.isArray(value)) return value.some((item) => containsJsonUnsafeValue(item));
+			if (value !== null && typeof value === 'object' && !(value instanceof Uint8Array)) {
+				return Object.values(value).some((item) => containsJsonUnsafeValue(item));
+			}
+			return false;
+		};
+
 		for (const row of this.config.values) {
 			const rowValues: Record<string, unknown> = {};
 
@@ -175,19 +185,51 @@ export class ClickHouseInsert<
 				if (value.value === undefined) {
 					continue;
 				}
-				if (typeof value.value === 'bigint' || value.value instanceof Date) {
+				const column = columns[key];
+				if (!column) {
 					return undefined;
 				}
-				rowValues[key] = value.encoder.mapToDriverValue(value.value);
+				if (column instanceof ClickHouseNested) {
+					if (value.value === null || typeof value.value !== 'object') {
+						return undefined;
+					}
+					const flattened = column.flattenValue(value.value);
+					for (const { key: subKey, column: subColumn, name: subColumnName } of column.subColumns) {
+						const subValue = flattened[subKey] ?? [];
+						if (subValue.some((item) => containsJsonUnsafeValue(item))) {
+							return undefined;
+						}
+						rowValues[subColumnName] = subValue.map((item) => subColumn.mapToDriverValue(item));
+					}
+					continue;
+				}
+				if (containsJsonUnsafeValue(value.value)) {
+					return undefined;
+				}
+				rowValues[column.name] = value.encoder.mapToDriverValue(value.value);
 			}
 
 			for (const [key, column] of Object.entries(columns)) {
-				if (rowValues[key] === undefined && column.defaultFn !== undefined) {
+				if (column instanceof ClickHouseNested) {
+					const provided = column.subColumns.some(({ name }) => rowValues[name] !== undefined);
+					if (provided || column.defaultFn === undefined) continue;
 					const defaultValue = column.defaultFn();
-					if (is(defaultValue, SQL) || typeof defaultValue === 'bigint' || defaultValue instanceof Date) {
+					if (is(defaultValue, SQL) || containsJsonUnsafeValue(defaultValue)) {
 						return undefined;
 					}
-					rowValues[key] = column.mapToDriverValue(defaultValue);
+					const flattened = column.flattenValue(defaultValue);
+					for (const { key: subKey, column: subColumn, name: subColumnName } of column.subColumns) {
+						const subValue = flattened[subKey] ?? [];
+						rowValues[subColumnName] = subValue.map((item) => subColumn.mapToDriverValue(item));
+					}
+					continue;
+				}
+				if (rowValues[column.name] === undefined && column.defaultFn !== undefined) {
+					const defaultValue = column.defaultFn();
+					if (is(defaultValue, SQL) || containsJsonUnsafeValue(defaultValue)) {
+						return undefined;
+					}
+					rowValues[column.name] = column.mapToDriverValue(defaultValue);
 				}
 			}
 

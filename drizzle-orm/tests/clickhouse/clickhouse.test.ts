@@ -331,6 +331,44 @@ describe('clickhouse core', () => {
 		void unionAll;
 	});
 
+	test('nested columns flatten on insert and update', () => {
+		const nestedTable = clickhouseTable('nested_table', {
+			id: uint32().notNull(),
+			items: nested({ a: uint32().notNull(), b: string().notNull() }),
+		}, (t) => ({ engine: mergeTree(), orderBy: [t.id] }));
+		const db = drizzle.mock();
+
+		expect(db.select().from(nestedTable).toSQL().sql).toBe(
+			'select `id`, `items` from `nested_table`',
+		);
+
+		const insert = db.insert(nestedTable).values({
+			id: 1,
+			items: [{ a: 1, b: 'x' }, { a: 2, b: 'y' }],
+		}).toSQL();
+		expect(insert.sql).toBe(
+			'insert into `nested_table` (`id`, `items.a`, `items.b`) values ({p0:Int64}, {p1:Array(Int64)}, {p2:Array(String)})',
+		);
+		expect(insert.params).toEqual([1, [1, 2], ['x', 'y']]);
+
+		const update = db.update(nestedTable).set({
+			items: [{ a: 3, b: 'z' }],
+		}).where(eq(nestedTable.id, 1)).toSQL();
+		expect(update.sql).toBe(
+			'alter table `nested_table` update `items.a` = {p0:Array(Int64)}, `items.b` = {p1:Array(String)} where `nested_table`.`id` = {p2:Int64} settings mutations_sync = 1',
+		);
+		expect(update.params).toEqual([[3], ['z'], 1]);
+	});
+
+	test('with() does not expose UPDATE or DELETE', () => {
+		const db = drizzle.mock();
+		const sq = db.$with('sq').as(db.select({ id: users.id }).from(users));
+		const withDb = db.with(sq);
+		expect(Object.keys(withDb).sort()).toEqual(['insert', 'select', 'selectDistinct']);
+		expect('update' in withDb).toBe(false);
+		expect('delete' in withDb).toBe(false);
+	});
+
 	test('parameter type inference for complex values', () => {
 		const dialect = new ClickHouseDialect();
 		expect(dialect.sqlToQuery(sql`select ${sql.param([1, 2])}`).sql).toBe('select {p0:Array(Int64)}');

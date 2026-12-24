@@ -296,7 +296,7 @@ export function buildRelationsParts<TTables extends Schema, TConfig extends AnyR
 	return processRelations(tablesConfig, tables) as any;
 }
 
-export type RelationsRecord = Record<string, AnyRelation>;
+export type RelationsRecord = Record<string, AnyRelation | AggregatedField<any>>;
 export type EmptyRelations = {};
 export type AnyRelations = TablesRelationalConfig;
 
@@ -486,6 +486,10 @@ export class Count extends AggregatedField<number> {
 
 	declare protected $aggregatedFieldBrand: 'Count';
 
+	constructor(readonly relationName?: string) {
+		super();
+	}
+
 	private query: SQL<number> | undefined;
 
 	getSQL(): SQL<number> {
@@ -609,15 +613,17 @@ export type RelationsOrderRelations<
 	TAggregated extends boolean = false,
 	TRelations extends RelationsRecord = TTable['relations'],
 > = {
-	[K in keyof TRelations]?:
-		| RelationsOrderBy<
-			FindTargetTableInRelationalConfig<TSchema, TRelations[K]>,
-			TSchema,
-			// Everything under a `many` relation resolves to multiple rows
-			TAggregated extends true ? true : TRelations[K]['relationType'] extends 'one' ? false : true
-		>
-		| (TRelations[K]['relationType'] extends 'many' ? RelationsCountOrderDirection : never)
-		| undefined;
+	[K in keyof TRelations as TRelations[K] extends AnyRelation ? K : never]?:
+		TRelations[K] extends AnyRelation ?
+			| RelationsOrderBy<
+				FindTargetTableInRelationalConfig<TSchema, TRelations[K]>,
+				TSchema,
+				// Everything under a `many` relation resolves to multiple rows
+				TAggregated extends true ? true : TRelations[K]['relationType'] extends 'one' ? false : true
+			>
+			| (TRelations[K]['relationType'] extends 'many' ? RelationsCountOrderDirection : never)
+			| undefined
+			: never;
 };
 
 export type RelationsOrderBy<
@@ -648,13 +654,16 @@ export type DBQueryConfigRelationsOrderBy<
 
 export type DBQueryConfigWith<TSchema extends TablesRelationalConfig, TRelations extends RelationsRecord> = {
 	[K in keyof TRelations]?:
-		| boolean
-		| (DBQueryConfig<
-			TRelations[K]['relationType'],
-			TSchema,
-			FindTargetTableInRelationalConfig<TSchema, TRelations[K]>
-		>)
-		| undefined;
+		TRelations[K] extends AggregatedField<any> ? boolean | undefined
+		: TRelations[K] extends AnyRelation ?
+			| boolean
+			| (DBQueryConfig<
+				TRelations[K]['relationType'],
+				TSchema,
+				FindTargetTableInRelationalConfig<TSchema, TRelations[K]>
+			>)
+			| undefined
+		: never;
 };
 
 export type DBQueryConfig<
@@ -1651,10 +1660,12 @@ export type RelationsFilterRelations<
 	TSchema extends TablesRelationalConfig,
 	TRelations extends RelationsRecord = TTable['relations'],
 > = {
-	[K in keyof TRelations]?:
-		| boolean
-		| RelationsFilter<FindTargetTableInRelationalConfig<TSchema, TRelations[K]>, TSchema>
-		| EmptyFilter;
+	[K in keyof TRelations as TRelations[K] extends AnyRelation ? K : never]?:
+		TRelations[K] extends AnyRelation ?
+			| boolean
+			| RelationsFilter<FindTargetTableInRelationalConfig<TSchema, TRelations[K]>, TSchema>
+			| EmptyFilter
+			: never;
 };
 
 export type RelationsFilter<
@@ -1780,8 +1791,8 @@ export class RelationsHelperStatic<TTables extends Schema> {
 
 	/** @internal - to be reworked */
 	aggs = {
-		count(): Count {
-			return new Count();
+		count(relationName?: string): Count {
+			return new Count(relationName);
 		},
 	};
 }
@@ -2238,7 +2249,7 @@ export function relationsFilterToSQL(
 				const relation = Object.prototype.hasOwnProperty.call(tableRelations, target)
 					? tableRelations[target]
 					: undefined;
-				if (!relation) {
+				if (!relation || !is(relation, Relation)) {
 					// Should never trigger unless the types've been violated
 					throw new DrizzleError({
 						message: `Unknown relational filter field: "${target}"`,
@@ -2422,7 +2433,7 @@ export function relationsOrderEntriesToSQL(
 		const relation = Object.prototype.hasOwnProperty.call(tableRelations, target)
 			? tableRelations[target]
 			: undefined;
-		if (!relation) {
+		if (!relation || !is(relation, Relation)) {
 			// Should never trigger unless the types've been violated
 			throw new DrizzleError({ message: `Unknown relational order field: "${path}"` });
 		}

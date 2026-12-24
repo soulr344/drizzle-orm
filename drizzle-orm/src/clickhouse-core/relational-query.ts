@@ -3,13 +3,17 @@ import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
 import { DrizzleError } from '~/errors.ts';
 import {
+	AggregatedField,
 	collectSubquery,
 	EmptyFilter,
 	getTableAsAliasSQL,
 	operators,
+	parseRelationsOrderValue,
+	Relation,
 	relationalQueryWhereToSQL,
 	relationsFilterToSQL,
 	relationsOrderToSQL,
+	relationToSQL,
 	type AnyOne,
 	type AnyRelation,
 	type BuildRelationalQueryConfig,
@@ -28,7 +32,12 @@ import { View } from '~/view.ts';
 import type { ClickHouseColumn } from './columns/common.ts';
 import type { ClickHouseDialect } from './dialect.ts';
 import type { ClickHouseDatabase } from './db.ts';
-import type { ClickHouseQueryResultHKT, ClickHouseSession } from './session.ts';
+import type {
+	ClickHouseAsyncPreparedQuery,
+	ClickHousePreparedQueryConfig,
+	ClickHouseQueryResultHKT,
+	ClickHouseSession,
+} from './session.ts';
 import type { ClickHouseTable } from './table.ts';
 import { ClickHouseViewBase } from './view-base.ts';
 
@@ -110,10 +119,13 @@ export function buildClickHouseRelationalQuery(
 		tableConfig,
 		queryConfig,
 		mode,
+		strategy: rootStrategy,
 	}: BuildRelationalQueryConfig,
 ): BuildRelationalQueryResult {
 	const collector: RelationalWithSubqueries = { subqueries: new Map() };
 	const ctx = { aliasCounter: 0, depth: 0, path: '' };
+	const params = queryConfig === true ? undefined : queryConfig;
+	const strategy = params?.strategy ?? rootStrategy;
 
 	const rootAlias = `d0`;
 	const node = buildNode({
@@ -128,9 +140,9 @@ export function buildClickHouseRelationalQuery(
 		errorPath: '',
 		collector,
 		ctx,
+		strategy,
 	});
 
-	const params = queryConfig === true ? undefined : queryConfig;
 	const projection = node.entries.map((entry, index) => sql`${entry.expr} as ${sql.identifier(`__c${index}`)}`);
 	const selectSql = sql`select ${sql.join(projection, sql`, `)}`;
 
@@ -175,6 +187,7 @@ interface BuildNodeArgs {
 	ctx: { aliasCounter: number; depth: number; path: string };
 	baseFromChunks?: SQLChunk[];
 	extraWhere?: SQLChunk[];
+	strategy?: 'basic' | 'optimized';
 }
 
 interface BuiltNode {
@@ -185,6 +198,490 @@ interface BuiltNode {
 	orderByChunks: SQLChunk[] | undefined;
 	limit: number | any | undefined;
 	offset: number | any | undefined;
+}
+
+function resolveAggregateRelation(
+	fieldName: string,
+	field: AggregatedField,
+	tableConfig: TableRelationalConfig,
+	errorPath: string,
+): AnyRelation {
+	const path = `${errorPath.length ? `${errorPath}.` : ''}${fieldName}`;
+	const explicitName = (field as any).relationName ?? (field as any).relationKey;
+	const relations = Object.entries(tableConfig.relations).filter(
+		(entry): entry is [string, AnyRelation] => is(entry[1], Relation),
+	);
+
+	if (explicitName !== undefined) {
+		const relation = tableConfig.relations[explicitName];
+		if (!relation || !is(relation, Relation)) {
+			throw new DrizzleError({
+				message: `Unknown relation "${tableConfig.name}" -> "${explicitName}" for aggregate field "${path}"`,
+			});
+		}
+		return relation;
+	}
+
+	const lowerFieldName = fieldName.toLowerCase();
+	const normalized = lowerFieldName.replace(/^_+/, '');
+	for (const [relationName, relation] of relations) {
+		const relationLower = relationName.toLowerCase();
+		if (
+			normalized === relationLower
+			|| normalized === `${relationLower}count`
+			|| normalized === `${relationLower}_count`
+			|| normalized === `count${relationLower}`
+			|| normalized === `count_${relationLower}`
+		) {
+			return relation;
+		}
+	}
+
+	if (relations.length === 1) {
+		return relations[0]![1];
+	}
+
+	throw new DrizzleError({
+		message:
+			`Aggregate count field "${tableConfig.name}"."${fieldName}" (at "${path}") is ambiguous; create it with r.aggs.count('relationName') to specify the relation`,
+	});
+}
+
+function buildAggregateCountExpr(args: {
+	relation: AnyRelation;
+	alias: string;
+	table: SchemaEntry;
+	collector: RelationalWithSubqueries;
+	ctx: { aliasCounter: number; depth: number; path: string };
+}): SQL {
+	const { relation, alias, table, collector, ctx } = args;
+	collectSubquery(collector, relation.targetTable);
+	collectSubquery(collector, relation.throughTable);
+
+	const targetAlias = `a${ctx.aliasCounter++}`;
+	const targetTable = aliasedTableFn(relation.targetTable as any, targetAlias) as any;
+	const throughAlias = relation.throughTable ? `at${ctx.aliasCounter++}` : undefined;
+	const throughTable = relation.throughTable
+		? aliasedTableFn(relation.throughTable as any, throughAlias!) as any
+		: undefined;
+
+	const sourceTable = aliasedTableFn(table as any, alias) as any;
+	const { filter, joinCondition } = relationToSQL(
+		relation,
+		sourceTable,
+		targetTable,
+		throughTable,
+	);
+
+	let fromSql = sql.join(getTableAsAliasSQL(targetTable, []), sql` `);
+	if (throughTable && joinCondition) {
+		fromSql = sql`${fromSql} inner join ${new SQL(getTableAsAliasSQL(throughTable, []))} on ${new SQL(joinCondition)}`;
+	}
+
+	return sql`ifNull((select count(*) from ${fromSql} where ${new SQL(filter)}), 0)`.mapWith(Number);
+}
+
+type OrderSummaryOutput = {
+	alias: string;
+	expr: SQL;
+	direction: 'asc' | 'desc';
+	aggregate?: string;
+};
+
+function getOrderFieldExpr(alias: string, table: SchemaEntry, fieldKey: string): SQL {
+	const fieldsMap = getEntryFields(table) as Record<string, unknown>;
+	const field = fieldsMap[fieldKey];
+	if (is(field, Column)) return tableColumnExpr(alias, field);
+	if (is(field, SQL.Aliased)) return sql`${sql.identifier(alias)}.${sql.identifier(field.fieldAlias)}`;
+	if (is(field, SQL)) return field;
+	return sql`${sql.identifier(alias)}.${sql.identifier(fieldKey)}`;
+}
+
+function validateRelationOrderValue(
+	value: unknown,
+	relation: AnyRelation,
+	path: string,
+): { direction: 'asc' | 'desc'; aggregate?: string } {
+	const parsed = parseRelationsOrderValue(value, path);
+	if (typeof value === 'string') {
+		if (relation.relationType !== 'many' || parsed.aggregate !== 'count') {
+			if (relation.relationType !== 'many') {
+				throw new DrizzleError({
+					message: `Invalid order "${path}": expected an object with fields of relation to order by, got "${value}"`,
+				});
+			}
+			throw new DrizzleError({
+				message: `Invalid order "${path}": expected an object with fields of relation to order by, "asc(count)" or "desc(count)", got "${value}"`,
+			});
+		}
+	}
+	return parsed;
+}
+
+function processOrderObject(args: {
+	depth: number;
+	pathPrefix: string;
+	table: SchemaEntry;
+	tableConfig: TableRelationalConfig;
+	alias: string;
+	orders: Record<string, unknown>;
+	isAggregated: boolean;
+	schema: TablesRelationalConfig;
+	collector: RelationalWithSubqueries;
+	ctx: { aliasCounter: number; depth: number; path: string };
+	fromChunks: SQLChunk[];
+	whereChunks: SQL[];
+	outputs: OrderSummaryOutput[];
+}): void {
+	const {
+		pathPrefix,
+		table,
+		tableConfig,
+		alias,
+		orders,
+		isAggregated,
+		schema,
+		collector,
+		ctx,
+		fromChunks,
+		whereChunks,
+		outputs,
+	} = args;
+	const fieldsMap = getEntryFields(table) as Record<string, unknown>;
+
+	for (const [target, value] of Object.entries(orders)) {
+		if (!value) continue;
+		const path = pathPrefix ? `${pathPrefix}.${target}` : target;
+
+		if (Object.prototype.hasOwnProperty.call(fieldsMap, target) && fieldsMap[target] !== undefined) {
+			const { direction, aggregate } = parseRelationsOrderValue(value, path);
+			if (!!aggregate !== isAggregated) {
+				throw new DrizzleError({
+					message: `Invalid order "${path}": expected ${
+						isAggregated
+							? '"asc(<aggregate>)" or "desc(<aggregate>)", with aggregate being one of: min, max, count, avg, first'
+							: '"asc" or "desc"'
+					}, got "${value}"`,
+				});
+			}
+			const fieldExpr = getOrderFieldExpr(alias, table, target);
+			let expr: SQL;
+			if (!isAggregated || aggregate === 'first') {
+				expr = sql`any(${fieldExpr})`;
+			} else if (aggregate === 'count') {
+				expr = sql`count(${fieldExpr})`;
+			} else {
+				expr = sql`${sql.raw(aggregate!)}(${fieldExpr})`;
+			}
+			outputs.push({ alias: `__o${outputs.length}`, expr, direction, aggregate });
+			continue;
+		}
+
+		const relation = Object.prototype.hasOwnProperty.call(tableConfig.relations, target)
+			? tableConfig.relations[target]
+			: undefined;
+		if (!relation || !is(relation, Relation)) {
+			throw new DrizzleError({ message: `Unknown relational order field: "${path}"` });
+		}
+
+		if (typeof value === 'string') {
+			const { direction } = validateRelationOrderValue(value, relation, path);
+			outputs.push({ alias: `__o${outputs.length}`, expr: sql`count(*)`, direction, aggregate: 'count' });
+			continue;
+		}
+
+		const childTableConfig = Object.prototype.hasOwnProperty.call(schema, relation.targetTableName)
+			? schema[relation.targetTableName]
+			: undefined;
+		if (!childTableConfig) {
+			throw new DrizzleError({
+				message: `Unknown target table "${relation.targetTableName}" for relation "${tableConfig.name}" -> "${target}"`,
+			});
+		}
+		collectSubquery(collector, relation.targetTable);
+		collectSubquery(collector, relation.throughTable);
+
+		const childAlias = `o${ctx.aliasCounter++}`;
+		const childTable = aliasedTableFn(relation.targetTable as any, childAlias) as any;
+		fromChunks.push(sql` cross join `, ...getTableAsAliasSQL(childTable, []));
+
+		if (relation.through && relation.throughTable) {
+			const throughAlias = `ot${ctx.aliasCounter++}`;
+			const throughTable = aliasedTableFn(relation.throughTable as any, throughAlias) as any;
+			const joinConditions: SQL[] = [];
+			for (let i = 0; i < relation.through.target.length; ++i) {
+				joinConditions.push(
+					sql`${relationColumnExpr(throughAlias, relation.through.target[i]!)} = ${
+						relationColumnExpr(childAlias, relation.targetColumns[i]!)
+					}`,
+				);
+				whereChunks.push(sql`${relationColumnExpr(alias, relation.sourceColumns[i]!)} = ${
+					relationColumnExpr(throughAlias, relation.through.source[i]!)
+				}`);
+			}
+			fromChunks.push(
+				sql` inner join `,
+				...getTableAsAliasSQL(throughTable, []),
+				sql` on `,
+				sql.join(joinConditions, sql` and `),
+			);
+		} else {
+			for (let i = 0; i < relation.sourceColumns.length; ++i) {
+				whereChunks.push(
+					sql`${relationColumnExpr(alias, relation.sourceColumns[i]!)} = ${
+						relationColumnExpr(childAlias, relation.targetColumns[i]!)
+					}`,
+				);
+			}
+		}
+
+		if (relation.where !== EmptyFilter) {
+			const wherePart: SQLChunk[] = [];
+			if (relation.isFilterReversed) {
+				relationsFilterToSQL(
+					aliasedTableFn(table as any, alias) as any,
+					relation.where as any,
+					tableConfig.relations,
+					schema,
+					collector,
+					ctx.depth,
+					wherePart,
+				);
+			} else {
+				relationsFilterToSQL(
+					childTable as any,
+					relation.where as any,
+					childTableConfig.relations,
+					schema,
+					collector,
+					ctx.depth + 1,
+					wherePart,
+				);
+			}
+			if (wherePart.length > 0) whereChunks.push(new SQL(wherePart));
+		}
+
+		processOrderObject({
+			depth: args.depth + 1,
+			pathPrefix: path,
+			table: relation.targetTable as SchemaEntry,
+			tableConfig: childTableConfig,
+			alias: childAlias,
+			orders: value as Record<string, unknown>,
+			isAggregated: isAggregated || relation.relationType === 'many',
+			schema,
+			collector,
+			ctx,
+			fromChunks,
+			whereChunks,
+			outputs,
+		});
+	}
+}
+
+function buildClickHouseRelationOrder(args: {
+	table: SchemaEntry;
+	tableConfig: TableRelationalConfig;
+	alias: string;
+	orders: unknown;
+	schema: TablesRelationalConfig;
+	collector: RelationalWithSubqueries;
+	ctx: { aliasCounter: number; depth: number; path: string };
+	depth: number;
+}): { orderByChunks?: SQLChunk[]; joinChunks: SQLChunk[] } {
+	const { table, tableConfig, alias, orders, schema, collector, ctx, depth } = args;
+	if (typeof orders === 'function') {
+		const aliasedTable = aliasedTableFn(table as any, alias) as any;
+		const result = relationsOrderToSQL(
+			aliasedTable,
+			orders as any,
+			tableConfig.relations,
+			schema,
+			collector,
+		);
+		return { orderByChunks: result, joinChunks: [] };
+	}
+	if (!orders || typeof orders !== 'object') {
+		return { joinChunks: [] };
+	}
+
+	const orderByChunks: SQLChunk[] = [];
+	const joinChunks: SQLChunk[] = [];
+	const fieldsMap = getEntryFields(table) as Record<string, unknown>;
+	const pushOrderChunk = (chunk: SQLChunk) => {
+		if (orderByChunks.length > 0) orderByChunks.push(sql`, `);
+		orderByChunks.push(chunk);
+	};
+
+	for (const [target, value] of Object.entries(orders as Record<string, unknown>)) {
+		if (!value) continue;
+
+		if (Object.prototype.hasOwnProperty.call(fieldsMap, target) && fieldsMap[target] !== undefined) {
+			const { direction, aggregate } = parseRelationsOrderValue(value, target);
+			if (aggregate) {
+				throw new DrizzleError({
+					message: `Invalid order "${target}": expected "asc" or "desc", got "${value}"`,
+				});
+			}
+			pushOrderChunk(sql`${getOrderFieldExpr(alias, table, target)} ${sql.raw(direction)}`);
+			continue;
+		}
+
+		const relation = Object.prototype.hasOwnProperty.call(tableConfig.relations, target)
+			? tableConfig.relations[target]
+			: undefined;
+		if (!relation || !is(relation, Relation)) {
+			throw new DrizzleError({ message: `Unknown relational order field: "${target}"` });
+		}
+
+		collectSubquery(collector, relation.targetTable);
+		collectSubquery(collector, relation.throughTable);
+		const targetConfig = Object.prototype.hasOwnProperty.call(schema, relation.targetTableName)
+			? schema[relation.targetTableName]!
+			: undefined;
+		if (!targetConfig) {
+			throw new DrizzleError({
+				message: `Unknown target table "${relation.targetTableName}" for relation "${tableConfig.name}" -> "${target}"`,
+			});
+		}
+
+		const fromChunks: SQLChunk[] = [];
+		const whereChunks: SQL[] = [];
+		const outputs: OrderSummaryOutput[] = [];
+		const groupKeyExprs: SQL[] = [];
+
+		const targetAlias = `o${ctx.aliasCounter++}`;
+		const targetTable = aliasedTableFn(relation.targetTable as any, targetAlias) as any;
+		fromChunks.push(...getTableAsAliasSQL(targetTable, []));
+
+		let throughAlias: string | undefined;
+		if (relation.through && relation.throughTable) {
+			throughAlias = `ot${ctx.aliasCounter++}`;
+			const throughTable = aliasedTableFn(relation.throughTable as any, throughAlias) as any;
+			const joinConditions: SQL[] = [];
+			for (let i = 0; i < relation.through.target.length; ++i) {
+				joinConditions.push(
+					sql`${relationColumnExpr(throughAlias, relation.through.target[i]!)} = ${
+						relationColumnExpr(targetAlias, relation.targetColumns[i]!)
+					}`,
+				);
+				groupKeyExprs.push(relationColumnExpr(throughAlias, relation.through.source[i]!));
+			}
+			fromChunks.push(
+				sql` inner join `,
+				...getTableAsAliasSQL(throughTable, []),
+				sql` on `,
+				sql.join(joinConditions, sql` and `),
+			);
+		} else {
+			for (const targetColumn of relation.targetColumns) {
+				groupKeyExprs.push(relationColumnExpr(targetAlias, targetColumn));
+			}
+		}
+
+		const reversedOuterWhere: SQLChunk[] = [];
+		if (relation.where !== EmptyFilter) {
+			if (relation.isFilterReversed) {
+				relationsFilterToSQL(
+					aliasedTableFn(table as any, alias) as any,
+					relation.where as any,
+					tableConfig.relations,
+					schema,
+					collector,
+					depth,
+					reversedOuterWhere,
+				);
+			} else {
+				const wherePart: SQLChunk[] = [];
+				relationsFilterToSQL(
+					targetTable as any,
+					relation.where as any,
+					targetConfig.relations,
+					schema,
+					collector,
+					depth + 1,
+					wherePart,
+				);
+				if (wherePart.length > 0) whereChunks.push(new SQL(wherePart));
+			}
+		}
+
+		if (typeof value === 'string') {
+			const { direction } = validateRelationOrderValue(value, relation, target);
+			outputs.push({ alias: '__o0', expr: sql`count(*)`, direction, aggregate: 'count' });
+		} else {
+			processOrderObject({
+				depth: depth + 1,
+				pathPrefix: target,
+				table: relation.targetTable as SchemaEntry,
+				tableConfig: targetConfig,
+				alias: targetAlias,
+				orders: value as Record<string, unknown>,
+				isAggregated: relation.relationType === 'many',
+				schema,
+				collector,
+				ctx,
+				fromChunks,
+				whereChunks,
+				outputs,
+			});
+		}
+
+		if (outputs.length === 0) continue;
+
+		const selectItems: SQL[] = groupKeyExprs.map((expr, index) =>
+			sql`${expr} as ${sql.identifier(`__k${index}`)}`
+		);
+		for (const output of outputs) {
+			selectItems.push(sql`${output.expr} as ${sql.identifier(output.alias)}`);
+		}
+		const summaryChunks: SQLChunk[] = [
+			sql.raw('select '),
+			sql.join(selectItems, sql`, `),
+			sql.raw(' from '),
+			...fromChunks,
+		];
+		if (whereChunks.length > 0) {
+			summaryChunks.push(sql` where ${sql.join(whereChunks, sql` and `)}`);
+		}
+		if (groupKeyExprs.length > 0) {
+			summaryChunks.push(
+				sql` group by ${sql.join(groupKeyExprs.map((_, i) => sql.identifier(`__k${i}`)), sql`, `)}`,
+			);
+		}
+
+		const summaryAlias = `ord${ctx.aliasCounter++}`;
+		const joinConditions: SQL[] = [];
+		for (let i = 0; i < relation.sourceColumns.length; ++i) {
+			joinConditions.push(
+				sql`${relationColumnExpr(alias, relation.sourceColumns[i]!)} = ${
+					sql.identifier(summaryAlias)
+				}.${sql.identifier(`__k${i}`)}`,
+			);
+		}
+		if (reversedOuterWhere.length > 0) {
+			joinConditions.push(new SQL(reversedOuterWhere));
+		}
+
+		joinChunks.push(
+			sql` left join (${new SQL(summaryChunks)}) as ${sql.identifier(summaryAlias)} on ${
+				sql.join(joinConditions, sql` and `)
+			}`,
+		);
+
+		for (const output of outputs) {
+			let expr: SQL = sql`${sql.identifier(summaryAlias)}.${sql.identifier(output.alias)}`;
+			if (output.aggregate === 'count') {
+				expr = sql`ifNull(${expr}, 0)`;
+			}
+			pushOrderChunk(sql`${expr} ${sql.raw(output.direction)}`);
+		}
+	}
+
+	return {
+		orderByChunks: orderByChunks.length > 0 ? orderByChunks : undefined,
+		joinChunks,
+	};
 }
 
 function buildNode(args: BuildNodeArgs): BuiltNode {
@@ -202,16 +699,13 @@ function buildNode(args: BuildNodeArgs): BuiltNode {
 		ctx,
 		baseFromChunks,
 		extraWhere,
+		strategy,
 	} = args;
 	const params = queryConfig === true ? undefined : queryConfig;
-	const aliasedTable = aliasedTableFn(table as any, alias) as any;
-	const aliased = is(aliasedTable, View) || is(aliasedTable, ClickHouseViewBase)
-		? aliasedTable
-		: aliasedTable;
-	const fromChunks: SQLChunk[] = baseFromChunks
-		? [...baseFromChunks]
-		: [...getTableAsAliasSQL(aliased as any, [])];
 
+	collectSubquery(collector, table);
+
+	const aliasedTable = aliasedTableFn(table as any, alias) as any;
 	const entries: NodeEntry[] = [];
 	const selection: BuildRelationalQueryResult['selection'] = [];
 	const fieldsMap = getEntryFields(table) as Record<string, unknown>;
@@ -243,7 +737,13 @@ function buildNode(args: BuildNodeArgs): BuiltNode {
 		let meta: BuildRelationalQueryResult['selection'][number];
 
 		if (is(field, Column)) {
-			expr = tableColumnExpr(alias, field as Column);
+			const columnExpr = tableColumnExpr(alias, field as Column);
+			const jsonSelectIdentifier = (field as any).jsonSelectIdentifier as
+				| ((identifier: SQL, sql: typeof import('~/sql/sql.ts').sql, dimensions?: number) => SQL)
+				| undefined;
+			expr = depth > 0 && jsonSelectIdentifier
+				? jsonSelectIdentifier.call(field, columnExpr, sql, (field as any).dimensions)
+				: columnExpr;
 			meta = {
 				key,
 				field: field as ClickHouseColumn,
@@ -310,16 +810,116 @@ function buildNode(args: BuildNodeArgs): BuiltNode {
 		}
 	}
 
+	const whereResult = relationalQueryWhereToSQL(
+		aliasedTable as any,
+		params,
+		tableConfig.relations,
+		schema,
+		collector,
+		extraWhere,
+		[],
+	);
+	const whereChunks = whereResult.sql ?? [];
+	const orderResult = params?.orderBy
+		? buildClickHouseRelationOrder({
+			table,
+			tableConfig,
+			alias,
+			orders: params.orderBy,
+			schema,
+			collector,
+			ctx,
+			depth,
+		})
+		: { orderByChunks: undefined, joinChunks: [] };
+	const orderByChunks = orderResult.orderByChunks;
+	const orderJoinChunks = orderResult.joinChunks;
+
+	const limit = mode === 'first' ? 1 : params?.limit;
+	const offset = mode === 'first' ? undefined : params?.offset;
+
 	const withConfig = params?.with as Record<string, boolean | Record<string, any> | undefined> | undefined;
-	if (withConfig) {
-		for (const [relationKey, relationQueryConfig] of Object.entries(withConfig)) {
+	const withKeys = withConfig
+		? Object.keys(withConfig).filter((key) => !!withConfig[key])
+		: [];
+	const isOptimized = strategy !== 'basic';
+	const isRoot = depth === 0;
+	const hasFilters = whereResult.hasRelationFilters || whereChunks.length > 0;
+	const isWrapped = !baseFromChunks
+		&& withKeys.length > 0
+		&& isOptimized
+		&& (
+			hasFilters
+			|| (isRoot && (limit !== undefined || offset !== undefined))
+		);
+	const isPaginationPushedDown = isWrapped && isRoot && orderJoinChunks.length === 0;
+
+	const fromChunks: SQLChunk[] = [];
+	if (baseFromChunks) {
+		fromChunks.push(...baseFromChunks);
+	} else if (isWrapped) {
+		const innerChunks: SQLChunk[] = [
+			sql.raw('select * from '),
+			...getTableAsAliasSQL(aliasedTable, []),
+		];
+		if (whereChunks.length > 0) {
+			innerChunks.push(sql` where ${new SQL(whereChunks)}`);
+		}
+		if (isPaginationPushedDown) {
+			if (orderByChunks && orderByChunks.length > 0) {
+				innerChunks.push(sql` order by ${new SQL(orderByChunks)}`);
+			}
+			if (limit !== undefined) {
+				innerChunks.push(
+					typeof limit === 'number'
+						? sql` limit ${sql.raw(String(limit))}`
+						: sql` limit ${limit}`,
+				);
+			}
+			if (offset !== undefined) {
+				innerChunks.push(
+					typeof offset === 'number'
+						? sql` offset ${sql.raw(String(offset))}`
+						: sql` offset ${offset}`,
+				);
+			}
+		}
+		fromChunks.push(sql`(${new SQL(innerChunks)}) as ${sql.identifier(alias)}`);
+	} else {
+		fromChunks.push(...getTableAsAliasSQL(aliasedTable, []));
+	}
+
+	if (withConfig && withKeys.length > 0) {
+		for (const relationKey of withKeys) {
+			const relationQueryConfig = withConfig[relationKey];
 			if (!relationQueryConfig) continue;
-			const relation = Object.prototype.hasOwnProperty.call(tableConfig.relations, relationKey)
+			const relationEntry = Object.prototype.hasOwnProperty.call(tableConfig.relations, relationKey)
 				? tableConfig.relations[relationKey]
 				: undefined;
-			if (!relation) {
+			if (!relationEntry) {
 				throw new DrizzleError({ message: `Unknown relation "${tableConfig.name}" -> "${relationKey}"` });
 			}
+
+			if (is(relationEntry, AggregatedField)) {
+				const relation = resolveAggregateRelation(relationKey, relationEntry, tableConfig, errorPath);
+				const expr = buildAggregateCountExpr({
+					relation,
+					alias,
+					table,
+					collector,
+					ctx,
+				});
+				const meta: BuildRelationalQueryResult['selection'][number] = {
+					key: relationKey,
+					field: expr,
+					fieldType: 'SQL',
+				};
+				entries.push({ key: relationKey, kind: 'field', expr, selection: meta });
+				selection.push(meta);
+				continue;
+			}
+
+			const relation = relationEntry as AnyRelation;
 			const childTableConfig = Object.prototype.hasOwnProperty.call(schema, relation.targetTableName)
 				? schema[relation.targetTableName]
 				: undefined;
@@ -327,6 +927,19 @@ function buildNode(args: BuildNodeArgs): BuiltNode {
 				throw new DrizzleError({
 					message: `Unknown target table "${relation.targetTableName}" for relation "${tableConfig.name}" -> "${relationKey}"`,
 				});
+			}
+
+			const reversedWhereChunks: SQLChunk[] = [];
+			if (relation.where !== EmptyFilter && relation.isFilterReversed) {
+				relationsFilterToSQL(
+					aliasedTable as any,
+					relation.where as any,
+					tableConfig.relations,
+					schema,
+					collector,
+					depth,
+					reversedWhereChunks,
+				);
 			}
 
 			const joinAlias = `r${ctx.aliasCounter++}`;
@@ -348,6 +961,7 @@ function buildNode(args: BuildNodeArgs): BuiltNode {
 				errorPath: `${errorPath.length ? `${errorPath}.` : ''}${relationKey}`,
 				collector,
 				ctx,
+				strategy,
 			});
 
 			const joinConditions: SQL[] = [];
@@ -355,6 +969,9 @@ function buildNode(args: BuildNodeArgs): BuiltNode {
 				const sourceExpr = relationColumnExpr(alias, relation.sourceColumns[i]!);
 				const keyAlias = child.keyAliases[i]!;
 				joinConditions.push(sql`${sourceExpr} = ${sql.identifier(joinAlias)}.${sql.identifier(keyAlias)}`);
+			}
+			if (reversedWhereChunks.length > 0) {
+				joinConditions.push(new SQL(reversedWhereChunks));
 			}
 
 			fromChunks.push(
@@ -387,37 +1004,18 @@ function buildNode(args: BuildNodeArgs): BuiltNode {
 		});
 	}
 
-	const { sql: whereSql } = relationalQueryWhereToSQL(
-		aliasedTable as any,
-		params,
-		tableConfig.relations,
-		schema,
-		collector,
-		extraWhere,
-		[],
-	);
-	const whereChunks = whereSql ?? [];
-	const orderByChunks = params?.orderBy
-		? relationsOrderToSQL(
-			aliasedTable as any,
-			params.orderBy,
-			tableConfig.relations,
-			schema,
-			collector,
-		)
-		: undefined;
-
-	const limit = mode === 'first' ? 1 : params?.limit;
-	const offset = mode === 'first' ? undefined : params?.offset;
+	if (orderJoinChunks.length > 0) {
+		fromChunks.push(...orderJoinChunks);
+	}
 
 	return {
 		entries,
 		selection,
 		fromChunks,
-		whereChunks,
+		whereChunks: isWrapped ? [] : whereChunks,
 		orderByChunks,
-		limit,
-		offset,
+		limit: isPaginationPushedDown ? undefined : limit,
+		offset: isPaginationPushedDown ? undefined : offset,
 	};
 }
 
@@ -440,6 +1038,7 @@ function buildRelationSubquery(args: {
 	errorPath: string;
 	collector: RelationalWithSubqueries;
 	ctx: { aliasCounter: number; depth: number; path: string };
+	strategy?: 'basic' | 'optimized';
 }): BuiltRelationSubquery {
 	const {
 		dialect,
@@ -454,8 +1053,11 @@ function buildRelationSubquery(args: {
 		errorPath,
 		collector,
 		ctx,
+		strategy,
 	} = args;
 	const params = queryConfig === true ? undefined : queryConfig;
+	collectSubquery(collector, table);
+	collectSubquery(collector, relation.throughTable);
 	const aliasedTarget = aliasedTableFn(table as any, alias) as any;
 
 	const keyColumns: { alias: string; field: { _: { column: unknown; key: string } } }[] = [];
@@ -498,7 +1100,7 @@ function buildRelationSubquery(args: {
 	}
 
 	const relationWhereChunks: SQLChunk[] = [];
-	if (relation.where !== EmptyFilter) {
+	if (relation.where !== EmptyFilter && !relation.isFilterReversed) {
 		const whereTable = aliasedTarget as any;
 		relationsFilterToSQL(
 			whereTable,
@@ -525,6 +1127,7 @@ function buildRelationSubquery(args: {
 		ctx,
 		baseFromChunks,
 		extraWhere: relationWhereChunks,
+		strategy,
 	});
 
 	const keyExprs: SQL[] = [];
@@ -743,6 +1346,25 @@ export class ClickHouseRelationalQueryBase<TResult = any> implements Promise<TRe
 
 	execute(placeholderValues?: Record<string, unknown>): Promise<TResult> {
 		return this._prepare().execute(placeholderValues) as Promise<TResult>;
+	}
+
+	async *iterator(
+		placeholderValues?: Record<string, unknown>,
+	): AsyncGenerator<TResult extends (infer TRow)[] ? TRow : TResult> {
+		const query = this._getQuery();
+		const builtQuery = this.dialect.sqlToQuery(query.sql);
+		const mapper = this.dialect.mapperGenerators.relationalRows({
+			isFirst: false,
+			parseJson: true,
+			parseJsonIfString: false,
+			rootJsonMappers: false,
+			arrayModeRoot: true,
+			selection: query.selection,
+		});
+		const prepared = this.session.prepareQuery(builtQuery, 'arrays', mapper) as ClickHouseAsyncPreparedQuery<
+			ClickHousePreparedQueryConfig & { iterator: TResult extends (infer TRow)[] ? TRow : TResult }
+		>;
+		yield* prepared.iterator(placeholderValues);
 	}
 
 	then<TResult1 = TResult, TResult2 = never>(

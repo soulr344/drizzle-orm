@@ -1,7 +1,7 @@
 import type { Equal } from 'type-tests/utils.ts';
 import { Expect } from 'type-tests/utils.ts';
 import { alias } from '~/clickhouse-core/alias.ts';
-import { clickhouseSchema, mergeTree, uint32, union, unionAll, intersect, except } from '~/clickhouse-core/index.ts';
+import { clickhouseTable, clickhouseSchema, mergeTree, nested, string, uint32, union, unionAll, intersect, except } from '~/clickhouse-core/index.ts';
 import { eq, inArray } from '~/sql/expressions/index.ts';
 import { sql } from '~/sql/sql.ts';
 import { db } from './db.ts';
@@ -32,6 +32,10 @@ Expect<Equal<{ id: number; name: string | null }[], typeof onlyUsers>>;
 const sq = db.$with('sq').as(db.select({ id: users.id }).from(users).where(eq(users.id, 1)));
 const withResult = await db.with(sq).select().from(sq);
 Expect<Equal<{ id: number }[], typeof withResult>>;
+// @ts-expect-error - ClickHouse does not support leading WITH on UPDATE
+db.with(sq).update(users);
+// @ts-expect-error - ClickHouse does not support leading WITH on DELETE
+db.with(sq).delete(users);
 
 const sub = db.select({ id: users.id }).from(users).as('sub');
 const fromSub = await db.select({ id: sub.id }).from(sub);
@@ -78,3 +82,12 @@ Expect<Equal<{ id: number }[], typeof schemaQuery>>;
 
 const scalar = await db.select({ value: sql<number>`1`.mapWith(Number) }).from(users);
 Expect<Equal<{ value: number }[], typeof scalar>>;
+
+const nestedTable = clickhouseTable('nested_items', {
+	id: uint32().notNull(),
+	items: nested({ a: uint32().notNull(), b: string().notNull() }),
+}, (t) => ({ engine: mergeTree(), orderBy: [t.id] }));
+const nestedRows = await db.select({ items: nestedTable.items }).from(nestedTable);
+Expect<Equal<{ items: { a: number; b: string }[] }[], typeof nestedRows>>;
+void db.insert(nestedTable).values({ id: 1, items: [{ a: 1, b: 'x' }] });
+void db.update(nestedTable).set({ items: [{ a: 2, b: 'y' }] });

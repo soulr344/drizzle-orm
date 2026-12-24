@@ -136,6 +136,10 @@ export function nothing<TName extends string>(name?: TName): ClickHouseNothingBu
  * Nested
  * ------------------------------------------------------------------------- */
 
+export type ClickHouseNestedRow<TShape extends Record<string, ClickHouseColumnBuilder>> = {
+	[K in keyof TShape]: TShape[K]['_']['data'];
+};
+
 export interface ClickHouseNestedConfig<TShape extends Record<string, ClickHouseColumnBuilder> = Record<string, ClickHouseColumnBuilder>> {
 	shape: TShape;
 }
@@ -143,8 +147,8 @@ export interface ClickHouseNestedConfig<TShape extends Record<string, ClickHouse
 export class ClickHouseNestedBuilder<TShape extends Record<string, ClickHouseColumnBuilder>>
 	extends ClickHouseColumnBuilder<
 		{
-			dataType: 'object json';
-			data: { [K in keyof TShape]: TShape[K]['_']['data'] };
+			dataType: 'array';
+			data: ClickHouseNestedRow<TShape>[];
 			driverParam: unknown;
 		},
 		ClickHouseNestedConfig<TShape>
@@ -153,7 +157,7 @@ export class ClickHouseNestedBuilder<TShape extends Record<string, ClickHouseCol
 	static override readonly [entityKind]: string = 'ClickHouseNestedBuilder';
 
 	constructor(name: string, shape: TShape) {
-		super(name, 'object json', 'Nested');
+		super(name, 'array', 'Nested');
 		this.config.shape = shape;
 	}
 
@@ -170,7 +174,7 @@ export class ClickHouseNestedBuilder<TShape extends Record<string, ClickHouseCol
 }
 
 export class ClickHouseNested<
-	T extends ColumnBaseConfig<'object json'>,
+	T extends ColumnBaseConfig<'array'>,
 	TShape extends Record<string, ClickHouseColumnBuilder>,
 > extends ClickHouseColumn<T, ClickHouseNestedConfig<TShape> & { columns: Record<string, ClickHouseColumn> }> {
 	static override readonly [entityKind]: string = 'ClickHouseNested';
@@ -181,6 +185,92 @@ export class ClickHouseNested<
 				.map((column) => `${column.name} ${column.getSQLType()}`)
 				.join(', ')
 		})`;
+	}
+
+	/** Subcolumns in ClickHouse storage, e.g. `n.a Array(UInt32)`, `n.b Array(String)` */
+	get subColumns(): { key: string; column: ClickHouseColumn; name: string }[] {
+		return Object.entries(this.config.columns).map(([key, column]) => ({
+			key,
+			column,
+			name: `${this.name}.${column.name}`,
+		}));
+	}
+
+	/** Maps an array of ClickHouse `Nested` objects to the ORM array-of-objects value */
+	override mapFromDriverValue = (value: unknown): unknown => {
+		if (value === null || value === undefined) return value;
+		if (!Array.isArray(value)) return value;
+
+		const subColumns = this.subColumns;
+		return value.map((row) => {
+			if (Array.isArray(row)) {
+				return Object.fromEntries(
+					subColumns.map(({ key, column }, index) => [key, column.mapFromDriverValue(row[index])]),
+				);
+			}
+			if (row !== null && typeof row === 'object') {
+				return Object.fromEntries(
+					subColumns.map(({ key, column }) => [key, column.mapFromDriverValue((row as Record<string, unknown>)[key])]),
+				);
+			}
+			return row;
+		});
+	};
+
+	override mapToDriverValue = (value: unknown): unknown => {
+		if (value === null || value === undefined) return value;
+		if (!Array.isArray(value)) return value;
+
+		const subColumns = this.subColumns;
+		return value.map((row) => {
+			if (Array.isArray(row)) {
+				return subColumns.map(({ column }, index) => column.mapToDriverValue(row[index]));
+			}
+			if (row !== null && typeof row === 'object') {
+				return Object.fromEntries(
+					subColumns.map(({ key, column }) => [key, column.mapToDriverValue((row as Record<string, unknown>)[key])]),
+				);
+			}
+			return row;
+		});
+	};
+
+	/**
+	 * Flattens an ORM `Nested` value (an array of row objects) into ClickHouse's
+	 * per-field array columns, e.g. `[{ a: 1, b: 'x' }]` -> `{ a: [1], b: ['x'] }`.
+	 * Also accepts the object-of-arrays form for convenience.
+	 *
+	 * @internal
+	 */
+	flattenValue(value: unknown): Record<string, unknown[]> {
+		const subColumns = this.subColumns;
+		const result: Record<string, unknown[]> = Object.fromEntries(subColumns.map(({ key }) => [key, []]));
+
+		if (value === null || value === undefined) return result;
+
+		if (Array.isArray(value)) {
+			for (const row of value) {
+				if (Array.isArray(row)) {
+					for (let i = 0; i < subColumns.length; ++i) {
+						result[subColumns[i]!.key]!.push(row[i]);
+					}
+				} else if (row !== null && typeof row === 'object') {
+					for (const { key } of subColumns) {
+						result[key]!.push((row as Record<string, unknown>)[key]);
+					}
+				}
+			}
+			return result;
+		}
+
+		if (typeof value === 'object') {
+			for (const { key } of subColumns) {
+				const fieldValue = (value as Record<string, unknown>)[key];
+				result[key] = Array.isArray(fieldValue) ? fieldValue : [fieldValue];
+			}
+		}
+
+		return result;
 	}
 }
 

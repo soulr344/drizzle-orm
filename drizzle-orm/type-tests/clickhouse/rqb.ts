@@ -22,7 +22,7 @@ const comments = clickhouseTable('comments', {
 }, (t) => ({ engine: mergeTree(), orderBy: [t.id] }));
 
 const relations = defineRelations({ users, posts, comments }, (r) => ({
-	users: { posts: r.many.posts() },
+	users: { posts: r.many.posts(), postsCount: r.aggs.count('posts') },
 	posts: {
 		author: r.one.users({ from: r.posts.userId, to: r.users.id }),
 		comments: r.many.comments(),
@@ -70,6 +70,41 @@ Expect<
 		typeof first
 	>
 >;
+
+const counted = await db.query.users.findMany({
+	columns: { id: true },
+	with: { postsCount: true },
+});
+Expect<
+	Equal<
+		{
+			id: number;
+			postsCount: number;
+		}[],
+		typeof counted
+	>
+>;
+
+const streamed = db.query.users.findMany({
+	columns: { id: true },
+	with: { postsCount: true },
+}).iterator();
+for await (const row of streamed) {
+	Expect<
+		Equal<
+			{
+				id: number;
+				postsCount: number;
+			},
+			typeof row
+		>
+	>();
+}
+
+void db.query.users.findMany({ orderBy: { posts: 'desc(count)' } });
+void db.query.users.findMany({ orderBy: { posts: { title: 'desc(max)' } } });
+void db.query.users.findMany({ strategy: 'basic', with: { posts: true } });
+void db.query.users.findMany({ strategy: 'optimized', with: { posts: true } });
 
 // comments relation is not defined, but TS should report unknown keys
 // @ts-expect-error

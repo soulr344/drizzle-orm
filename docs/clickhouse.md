@@ -165,7 +165,7 @@ export const legacyView = clickhouseView('legacy_view', {
 | Composite | `array(inner)` `map(key, value)` `tuple(...)` `nested({ field: type })` `variant(...)` `dynamic` `nothing` `json()` `qbit(inner, dimensions)` |
 | Aggregate | `simpleAggregateFunction(name, inner)` `aggregateFunction(name, ...inners)` |
 | Geo | `point` `ring` `lineString` `multiLineString` `polygon` `multiPolygon` |
-| Escape hatch | `customType({ dataType, toDriver, fromDriver })` |
+| Escape hatch | `customType({ dataType, toDriver, fromDriver, fromJson, forJsonSelect })` |
 
 Column modifiers: `.notNull()`, `.default(value)`, `.$defaultFn(fn)`, `.codec('ZSTD(1)')`, `.ttl(expr)`, `.materialized(expr)`, `.alias(expr)`, `.ephemeral()`, `.comment('...')`.
 
@@ -178,13 +178,34 @@ string();            // Nullable(String)
 string().notNull();  // String
 ```
 
-Composite types (`Array`, `Map`, `Tuple`) cannot themselves be `Nullable` in ClickHouse, so nullability is applied to their elements. Aggregate function types (`AggregateFunction`, `SimpleAggregateFunction`) are never wrapped in `Nullable`:
+Composite types (`Array`, `Map`, `Tuple`, `Nested`) cannot themselves be `Nullable` in ClickHouse, so nullability is applied to their elements. Aggregate function types (`AggregateFunction`, `SimpleAggregateFunction`) are never wrapped in `Nullable`:
 
 ```typescript
 array(string());             // Array(Nullable(String))
 array(string().notNull());   // Array(String)
 aggregateFunction('uniq', uint32().notNull()); // AggregateFunction(uniq, UInt32)
 ```
+
+### Nested columns
+
+`nested({ a: uint32(), b: string() })` stays a single composite ORM column, but its JS value follows ClickHouse's `Nested` shape: an array of row objects.
+
+```typescript
+const events = clickhouseTable('events', {
+  id: uint32().notNull(),
+  items: nested({ sku: string().notNull(), qty: uint32().notNull() }),
+}, (t) => ({ engine: mergeTree(), orderBy: [t.id] }));
+
+await db.insert(events).values({
+  id: 1,
+  items: [{ sku: 'a', qty: 2 }, { sku: 'b', qty: 1 }],
+});
+
+const rows = await db.select().from(events);
+// rows[0].items === [{ sku: 'a', qty: 2 }, { sku: 'b', qty: 1 }]
+```
+
+Selecting the column uses ClickHouse's native `Nested` value. Inserts and updates transparently flatten the value into ClickHouse's stored subcolumns (`items.sku Array(String)`, `items.qty Array(UInt32)`). `INSERT ... SELECT` is not supported for tables containing `nested()` columns; insert values or select the flattened subcolumns manually. `drizzle-kit` always models the flattened storage in DDL, snapshots and introspection.
 
 ## Queries
 
@@ -233,7 +254,7 @@ const sub = db.select({ id: users.id }).from(users).as('sub');
 const fromSub = await db.select({ id: sub.id }).from(sub).orderBy(sub.id);
 ```
 
-`union`, `unionAll`, `intersect`, `intersectAll`, `except` and `exceptAll` are also exported as standalone functions from `clickhouse-core`. ClickHouse allows a leading `WITH` on `SELECT` and `INSERT ... SELECT`; mutations (`ALTER TABLE ... UPDATE` / `DELETE`) do not accept a leading `WITH` clause, so use subqueries in their `where` conditions instead.
+`union`, `unionAll`, `intersect`, `intersectAll`, `except` and `exceptAll` are also exported as standalone functions from `clickhouse-core`. ClickHouse allows a leading `WITH` on `SELECT` and `INSERT ... SELECT`; mutations (`ALTER TABLE ... UPDATE` / `DELETE`) do not accept a leading `WITH` clause, so `db.with(...)` only exposes `select`, `selectDistinct` and `insert`. Use subqueries in mutation `where` conditions instead.
 
 ### Relational queries
 
@@ -272,7 +293,36 @@ const post = await db.query.posts.findFirst({
 });
 ```
 
-Relational queries support filters (including filters through relations), `columns`, `extras`, nested `with` selections, `orderBy`, `offset`, `limit`, junction/through relations and optional `one` relations. Nested results are assembled by ClickHouse scalar/array JSON expressions and decoded by Drizzle's relational row mapper.
+Relational queries support filters (including filters through relations), `columns`, `extras`, nested `with` selections, `orderBy`, `offset`, `limit`, junction/through relations, optional `one` relations, views and subqueries, reverse-derived relation filters, and streaming with `.iterator()`.
+
+- `strategy: 'optimized'` (the default) pushes root filters and pagination into a subquery before relation joins; `strategy: 'basic'` keeps the flat query shape.
+- Relation ordering supports single relation fields (`{ author: { name: 'asc' } }`), aggregates over `many` relations (`{ posts: { title: 'desc(max)' } }`, `{ posts: 'asc(count)' }`) and nested relation paths. ClickHouse does not allow correlated subqueries in `ORDER BY`, so relation ordering is compiled to grouped `left join` summaries.
+- Aggregate relation fields are declared with `r.aggs.count(...)` and loaded through `with`:
+
+```typescript
+const relations = defineRelations({ users, posts }, (r) => ({
+  users: {
+    posts: r.many.posts(),
+    postsCount: r.aggs.count('posts'),
+  },
+  posts: {
+    author: r.one.users({ from: r.posts.userId, to: r.users.id }),
+  },
+}));
+
+const rows = await db.query.users.findMany({
+  columns: { id: true },
+  with: { postsCount: true },
+  orderBy: { id: 'asc' },
+});
+// [{ id: 1, postsCount: 2 }, ...]
+```
+
+`r.aggs.count()` without an argument infers the relation when the table has only one relation or when the field name matches `<relation>Count`; otherwise pass the relation name explicitly.
+
+- `customType` supports the legacy relational-query JSON hooks `fromJson` and `forJsonSelect` in addition to `toDriver`/`fromDriver`. Root relational selections decode with `fromDriver`; values embedded in nested relation JSON use `forJsonSelect` in SQL and `fromJson` in JS.
+
+Nested results are assembled by ClickHouse scalar/array JSON expressions and decoded by Drizzle's relational row mapper.
 
 ### Insert
 
@@ -361,6 +411,6 @@ Tables and views with an explicit ClickHouse database (`schema`) are skipped by 
 - **No `ON CONFLICT` / `ON DUPLICATE KEY`.** Deduplication is handled by table engines such as `ReplacingMergeTree`.
 - **No `LATERAL` joins, index hints or `FOR UPDATE`.**
 - **No leading `WITH` on mutations.** ClickHouse supports CTEs on `SELECT` and `INSERT ... SELECT`, but not on `ALTER TABLE ... UPDATE` or `DELETE`; use subqueries there.
-- **`nested()` stays a composite column** in the ORM (`Nested(a UInt32, b String)`). `drizzle-kit` follows ClickHouse's flattened storage (`n.a Array(UInt32)`, `n.b Array(String)`) when generating DDL and snapshots.
+- **`nested()` stays a composite column** in the ORM (`Nested(a UInt32, b String)`) with array-of-row-object values. Inserts/updates flatten to ClickHouse's stored subcolumns (`n.a Array(UInt32)`, `n.b Array(String)`), which is also how `drizzle-kit` generates DDL and snapshots; `INSERT ... SELECT` is not supported for nested tables.
 - `drizzle-kit` works with the connection's database (one ClickHouse database per config); schema-qualified tables and views are skipped.
 - `drizzle-kit push` cannot alter table engines, partition/sort/primary/sample keys in place; see [drizzle-kit](#drizzle-kit).

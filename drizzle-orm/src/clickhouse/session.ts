@@ -129,30 +129,19 @@ export class ClickHouseJsPreparedQuery<T extends ClickHousePreparedQueryConfig> 
 			format: 'JSONCompactEachRow',
 		});
 		const stream = resultSet.stream();
-		let buffer = '';
-		for await (const chunk of stream) {
-			buffer += chunk.toString();
-			const lines = buffer.split('\n');
-			buffer = lines.pop() ?? '';
-			for (const line of lines) {
-				if (!line) {
-					continue;
-				}
-				const row = JSON.parse(line) as unknown[];
-				if (mapper) {
-					yield mapper([row])[0] as T['iterator'];
-				} else {
-					yield row as T['iterator'];
+		try {
+			for await (const rows of stream as AsyncIterable<Array<{ json(): unknown }>>) {
+				for (const row of rows) {
+					const parsed = row.json() as unknown[];
+					if (mapper) {
+						yield mapper([parsed])[0] as T['iterator'];
+					} else {
+						yield parsed as T['iterator'];
+					}
 				}
 			}
-		}
-		if (buffer) {
-			const row = JSON.parse(buffer) as unknown[];
-			if (mapper) {
-				yield mapper([row])[0] as T['iterator'];
-			} else {
-				yield row as T['iterator'];
-			}
+		} finally {
+			resultSet.close();
 		}
 	}
 }

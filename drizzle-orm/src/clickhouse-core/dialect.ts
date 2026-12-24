@@ -1,4 +1,5 @@
 import type { CodecsCollection } from '~/codecs.ts';
+import { DrizzleError } from '~/errors.ts';
 import { CodecsCollection as CodecsCollectionImpl } from '~/codecs.ts';
 import { Column } from '~/column.ts';
 import { entityKind, is } from '~/entity.ts';
@@ -14,6 +15,7 @@ import { aliasedTableSQL, aliasedViewSQL } from '~/alias.ts';
 import { ViewBaseConfig } from '~/view-common.ts';
 import { ClickHouseViewBase } from './view-base.ts';
 import { ClickHouseColumn } from './columns/common.ts';
+import { ClickHouseNested } from './columns/complex.ts';
 import type { ClickHouseDeleteConfig } from './query-builders/delete.ts';
 import type { ClickHouseInsertConfig } from './query-builders/insert.ts';
 import type { ClickHouseSelectConfig, SelectedFieldsOrdered } from './query-builders/select.types.ts';
@@ -363,10 +365,39 @@ export class ClickHouseDialect {
 		const colEntries: [string, ClickHouseColumn][] = Object.entries(columns).filter(
 			([_, col]) => !col.shouldDisableInsert(),
 		);
+		const insertEntries: {
+			fieldName: string;
+			column: ClickHouseColumn;
+			subKey?: string;
+			subColumn?: ClickHouseColumn;
+			insertName: string;
+		}[] = colEntries.flatMap(([fieldName, col]): {
+			fieldName: string;
+			column: ClickHouseColumn;
+			subKey?: string;
+			subColumn?: ClickHouseColumn;
+			insertName: string;
+		}[] => {
+			if (is(col, ClickHouseNested)) {
+				return col.subColumns.map(({ key, column, name }) => ({
+					fieldName,
+					column: col,
+					subKey: key,
+					subColumn: column,
+					insertName: name,
+				}));
+			}
+			return [{ fieldName, column: col, insertName: col.name }];
+		});
 
-		const insertOrder = colEntries.map(([, column]) => sql.identifier(column.name));
+		const insertOrder = insertEntries.map((entry) => sql.identifier(entry.insertName));
 
 		if (select) {
+			if (insertEntries.some((entry) => entry.subColumn)) {
+				throw new Error(
+					'INSERT ... SELECT is not supported for tables with nested() columns; insert values or select the flattened subcolumns manually',
+				);
+			}
 			const select = valuesOrSelect as SQL;
 			valuesSqlList.push(select);
 		} else {
@@ -375,24 +406,53 @@ export class ClickHouseDialect {
 
 			for (const [valueIndex, value] of values.entries()) {
 				const valueList: (SQLChunk | SQL)[] = [];
-				for (const [fieldName, col] of colEntries) {
+				for (const entry of insertEntries) {
+					const { fieldName, column: col, subKey, subColumn } = entry;
 					const colValue = value[fieldName];
-					if (
-						colValue === undefined
-						|| (is(colValue, Param) && colValue.value === undefined)
-					) {
-						if (col.defaultFn !== undefined) {
-							const defaultFnResult = col.defaultFn();
-							const defaultValue = is(defaultFnResult, SQL)
-								? defaultFnResult
-								: sql.param(defaultFnResult, col);
-							valueList.push(defaultValue);
-						} else if (!col.default && col.onUpdateFn !== undefined) {
-							const onUpdateFnResult = col.onUpdateFn();
-							const newValue = is(onUpdateFnResult, SQL)
-								? onUpdateFnResult
-								: sql.param(onUpdateFnResult, col);
-							valueList.push(newValue);
+					const isMissing = colValue === undefined || (is(colValue, Param) && colValue.value === undefined);
+
+					if (subColumn && is(col, ClickHouseNested)) {
+						if (isMissing) {
+							const defaultSource = col.defaultFn !== undefined
+								? col.defaultFn
+								: !col.default && col.onUpdateFn !== undefined
+								? col.onUpdateFn
+								: undefined;
+							if (defaultSource) {
+								const defaultValue = defaultSource();
+								if (is(defaultValue, SQL)) {
+									valueList.push(defaultValue);
+									continue;
+								}
+								if (defaultValue !== null && typeof defaultValue === 'object') {
+									const flattened = col.flattenValue(defaultValue);
+									valueList.push(new Param(flattened[subKey!] ?? [], subColumn));
+									continue;
+								}
+							}
+							valueList.push(sql`default`);
+							continue;
+						}
+						if (!is(colValue, Param)) {
+							throw new Error(
+								`Nested column "${col.name}" in table "${table[Table.Symbol.Name]}" only supports values (an array of row objects or an object of field arrays) in INSERT`,
+							);
+						}
+						const rawValue = colValue.value;
+						if (rawValue === null || typeof rawValue !== 'object') {
+							throw new Error(
+								`Nested column "${col.name}" expects an array of row objects or an object of field arrays`,
+							);
+						}
+						const flattened = col.flattenValue(rawValue);
+						valueList.push(new Param(flattened[subKey!] ?? [], subColumn));
+						continue;
+					}
+
+					if (isMissing) {
+						const fallback = this.getInsertDefaultValue(col);
+						if (fallback) {
+							valueList.push(fallback);
 						} else {
 							valueList.push(sql`default`);
 						}
@@ -417,6 +477,18 @@ export class ClickHouseDialect {
 		};
 	}
 
+	private getInsertDefaultValue(col: ClickHouseColumn): Param | SQL | undefined {
+		if (col.defaultFn !== undefined) {
+			const defaultFnResult = col.defaultFn();
+			return is(defaultFnResult, SQL) ? defaultFnResult : sql.param(defaultFnResult, col);
+		}
+		if (!col.default && col.onUpdateFn !== undefined) {
+			const onUpdateFnResult = col.onUpdateFn();
+			return is(onUpdateFnResult, SQL) ? onUpdateFnResult : sql.param(onUpdateFnResult, col);
+		}
+		return undefined;
+	}
+
 	buildUpdateSet(table: Table, set: UpdateSet): SQL {
 		const tableColumns = table[Table.Symbol.Columns];
 
@@ -426,37 +498,62 @@ export class ClickHouseDialect {
 				|| tableColumns[colName]?.onUpdateFn !== undefined,
 		);
 
-		const setSize = columnNames.length;
-		return sql.join(
-			columnNames.flatMap((colName, i) => {
-				const col = tableColumns[colName]!;
+		const assignments: SQL[] = [];
+		for (const colName of columnNames) {
+			const col = tableColumns[colName]!;
 
-				const onUpdateFnResult = col.onUpdateFn?.();
-				const value = set[colName]
-					?? (is(onUpdateFnResult, SQL)
-						? onUpdateFnResult
-						: sql.param(onUpdateFnResult, col));
-				const res = sql`${sql.identifier(col.name)} = ${value}`;
+			const onUpdateFnResult = col.onUpdateFn?.();
+			const value = set[colName]
+				?? (is(onUpdateFnResult, SQL)
+					? onUpdateFnResult
+					: sql.param(onUpdateFnResult, col));
 
-				if (i < setSize - 1) {
-					return [res, sql.raw(', ')];
+			if (is(col, ClickHouseNested)) {
+				if (!is(value, Param)) {
+					throw new Error(
+						`Nested column "${col.name}" in UPDATE only supports values (an array of row objects or an object of field arrays)`,
+					);
 				}
-				return [res];
-			}),
-		);
+				const rawValue = value.value;
+				if (rawValue !== null && typeof rawValue !== 'object') {
+					throw new Error(
+						`Nested column "${col.name}" expects an array of row objects or an object of field arrays`,
+					);
+				}
+				const flattened = col.flattenValue(rawValue);
+				for (const { key, column, name } of col.subColumns) {
+					assignments.push(
+						sql`${sql.identifier(name)} = ${new Param(flattened[key] ?? [], column)}`,
+					);
+				}
+				continue;
+			}
+
+			assignments.push(sql`${sql.identifier(col.name)} = ${value}`);
+		}
+
+		return sql.join(assignments, sql`, `);
 	}
 
 	buildUpdateQuery({ withList, table, set, where }: ClickHouseUpdateConfig): SQL {
-		const withSql = this.buildWithCTE(withList);
+		if (withList?.length) {
+			throw new DrizzleError({
+				message: 'ClickHouse does not support leading WITH clauses on ALTER TABLE ... UPDATE; use subqueries instead',
+			});
+		}
 		const setSql = this.buildUpdateSet(table, set);
 		const whereSql = where ? sql` where ${where}` : sql` where 1`;
-		return sql`${withSql}alter table ${table} update ${setSql}${whereSql} settings mutations_sync = 1`;
+		return sql`alter table ${table} update ${setSql}${whereSql} settings mutations_sync = 1`;
 	}
 
 	buildDeleteQuery({ withList, table, where }: ClickHouseDeleteConfig): SQL {
-		const withSql = this.buildWithCTE(withList);
+		if (withList?.length) {
+			throw new DrizzleError({
+				message: 'ClickHouse does not support leading WITH clauses on DELETE; use subqueries instead',
+			});
+		}
 		const whereSql = where ? sql` where ${where}` : sql` where 1`;
-		return sql`${withSql}delete from ${table}${whereSql}`;
+		return sql`delete from ${table}${whereSql}`;
 	}
 
 	buildRelationalQuery(config: Omit<BuildRelationalQueryConfig, 'through'>): BuildRelationalQueryResult {

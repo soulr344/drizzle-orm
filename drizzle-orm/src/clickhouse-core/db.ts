@@ -101,12 +101,13 @@ export class ClickHouseDatabase<
 	};
 
 	with(...queries: WithSubquery[]) {
+		// ClickHouse supports leading WITH only on SELECT and INSERT ... SELECT.
+		// ALTER TABLE ... UPDATE and DELETE do not accept leading CTEs, so they are
+		// intentionally omitted here.
 		return {
 			select: (fields?: SelectedFields) => this.buildSelect(fields, undefined, queries),
 			selectDistinct: (fields?: SelectedFields) => this.buildSelect(fields, true, queries),
-			update: (table: ClickHouseTable) => this.buildUpdate(table, queries),
 			insert: (table: ClickHouseTable) => this.buildInsert(table, queries),
-			delete: (table: ClickHouseTable) => this.buildDelete(table, queries),
 		};
 	}
 

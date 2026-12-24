@@ -2,7 +2,7 @@ import type { ColumnBuilderBaseConfig } from '~/column-builder.ts';
 import type { ColumnBaseConfig } from '~/column.ts';
 import { entityKind } from '~/entity.ts';
 import type { ClickHouseTable } from '~/clickhouse-core/table.ts';
-import type { SQL } from '~/sql/sql.ts';
+import type { SQL, SQLGenerator } from '~/sql/sql.ts';
 import { type Equal, getColumnNameAndConfig } from '~/utils.ts';
 import { ClickHouseColumn, ClickHouseColumnBuilder } from './common.ts';
 
@@ -51,6 +51,8 @@ export class ClickHouseCustomColumn<T extends ColumnBaseConfig<'custom'>>
 	private sqlName: string;
 	private mapTo?: (value: T['data']) => T['driverParam'];
 	private mapFrom?: (value: T['driverParam']) => T['data'];
+	readonly mapFromJsonValue?: (value: unknown) => T['data'];
+	readonly jsonSelectIdentifier?: (identifier: SQL, sql: SQLGenerator, arrayDimensions?: number) => SQL;
 
 	constructor(
 		table: ClickHouseTable,
@@ -60,6 +62,8 @@ export class ClickHouseCustomColumn<T extends ColumnBaseConfig<'custom'>>
 		this.sqlName = config.customTypeParams.dataType(config.fieldConfig);
 		this.mapTo = config.customTypeParams.toDriver;
 		this.mapFrom = config.customTypeParams.fromDriver;
+		this.mapFromJsonValue = config.customTypeParams.fromJson;
+		this.jsonSelectIdentifier = config.customTypeParams.forJsonSelect;
 	}
 
 	override getSQLType(): string {
@@ -84,6 +88,10 @@ export type CustomTypeValues = {
 	 * Type helper, that represents what type database driver is accepting for specific database data type
 	 */
 	driverData?: unknown;
+	/**
+	 * Type helper, that represents what type field returns after being aggregated to JSON
+	 */
+	jsonData?: unknown;
 	/**
 	 * What config type should be used for {@link CustomTypeParams} `dataType` generation
 	 */
@@ -116,6 +124,14 @@ export interface CustomTypeParams<T extends CustomTypeValues> {
 	 * Optional mapping function, that is responsible for data mapping from database to JS/TS code
 	 */
 	fromDriver?: (value: T['driverData']) => T['data'];
+	/**
+	 * Maps a field value received from a relational query JSON aggregate to the JS/TS type.
+	 */
+	fromJson?: (value: T['jsonData']) => T['data'];
+	/**
+	 * Optional selection modifier used when a column is selected inside a relational query JSON aggregate.
+	 */
+	forJsonSelect?: (identifier: SQL, sql: SQLGenerator, arrayDimensions?: number) => SQL;
 }
 
 /**

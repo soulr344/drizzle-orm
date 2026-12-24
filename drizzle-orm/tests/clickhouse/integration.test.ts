@@ -10,6 +10,7 @@ import {
 	dateTime64,
 	int64,
 	mergeTree,
+	nested,
 	string,
 	uint32,
 	uint64,
@@ -181,6 +182,40 @@ describeDb('clickhouse integration', () => {
 		const sq2 = db.select({ id: nums.id }).from(nums).where(eq(nums.id, 2)).as('m0_sq2');
 		const subRows = await db.select({ id: sq2.id }).from(sq2).orderBy(sq2.id).limit(1);
 		expect(subRows).toEqual([{ id: 2 }]);
+	});
+
+	test('nested columns roundtrip', async () => {
+		await db.execute(sql`drop table if exists m0_nested`);
+		await db.execute(sql`
+			create table m0_nested (
+				id UInt32,
+				items Nested(a UInt32, b String)
+			) engine = MergeTree order by id
+		`);
+		const nestedTable = clickhouseTable('m0_nested', {
+			id: uint32().notNull(),
+			items: nested({ a: uint32().notNull(), b: string().notNull() }),
+		}, (t) => ({ engine: mergeTree(), orderBy: [t.id] }));
+
+		await db.insert(nestedTable).values([
+			{ id: 1, items: [{ a: 1, b: 'x' }, { a: 2, b: 'y' }] },
+			{ id: 2, items: [] },
+		]);
+
+		expect(await db.select().from(nestedTable).orderBy(nestedTable.id)).toEqual([
+			{ id: 1, items: [{ a: 1, b: 'x' }, { a: 2, b: 'y' }] },
+			{ id: 2, items: [] },
+		]);
+		expect(await db.select({ items: nestedTable.items }).from(nestedTable).orderBy(nestedTable.id)).toEqual([
+			{ items: [{ a: 1, b: 'x' }, { a: 2, b: 'y' }] },
+			{ items: [] },
+		]);
+
+		await db.update(nestedTable).set({ items: [{ a: 9, b: 'z' }] }).where(eq(nestedTable.id, 1));
+		expect(await db.select().from(nestedTable).orderBy(nestedTable.id)).toEqual([
+			{ id: 1, items: [{ a: 9, b: 'z' }] },
+			{ id: 2, items: [] },
+		]);
 	});
 
 	test('schema helper and parameter inference', async () => {
