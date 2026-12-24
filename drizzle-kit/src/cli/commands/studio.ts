@@ -13,6 +13,8 @@ import {
 	One,
 	Relations,
 } from 'drizzle-orm/_relations';
+import type { AnyClickHouseTable } from 'drizzle-orm/clickhouse-core';
+import { getTableConfig as clickhouseTableConfig, ClickHouseTable } from 'drizzle-orm/clickhouse-core';
 import type { AnyMsSqlTable } from 'drizzle-orm/mssql-core';
 import { getTableConfig as mssqlTableConfig, MsSqlTable } from 'drizzle-orm/mssql-core';
 import type { AnyMySqlTable } from 'drizzle-orm/mysql-core';
@@ -34,6 +36,7 @@ import { assertUnreachable } from '../../utils';
 import { loadModule, prepareFilenames } from '../../utils/utils-node';
 import { JSONB } from '../../utils/when-json-met-bigint';
 import { extractErrorMessage, serializeError } from '../utils';
+import type { ClickHouseCredentials } from '../validations/clickhouse';
 import type { DuckDbCredentials } from '../validations/duckdb';
 import type { LibSQLCredentials } from '../validations/libsql';
 import type { MysqlCredentials } from '../validations/mysql';
@@ -55,8 +58,9 @@ type SchemaFile = {
 
 export type Setup = {
 	dbHash: string;
-	dialect: 'postgresql' | 'mysql' | 'sqlite' | 'singlestore' | 'duckdb';
+	dialect: 'postgresql' | 'mysql' | 'sqlite' | 'singlestore' | 'duckdb' | 'clickhouse';
 	packageName:
+		| '@clickhouse/client'
 		| '@aws-sdk/client-rds-data'
 		| '@aws/aurora-dsql-node-postgres-connector'
 		| '@aws/aurora-dsql-postgresjs-connector'
@@ -124,6 +128,40 @@ export const preparePgSchema = async (path: string | string[]) => {
 	}
 
 	return { schema: pgSchema, relations, files };
+};
+
+export const prepareClickHouseSchema = async (path: string | string[]) => {
+	const imports = prepareFilenames(path);
+	const clickhouseSchema: Record<string, Record<string, AnyClickHouseTable>> = {
+		public: {},
+	};
+	const relations: Record<string, Relations> = {};
+
+	const files = imports.map((it, index) => ({
+		name: it.split('/').pop() || `schema${index}.ts`,
+		content: fs.readFileSync(it, 'utf-8'),
+	}));
+
+	for (let i = 0; i < imports.length; i++) {
+		const it = imports[i];
+
+		const i0: Record<string, unknown> = await loadModule(it);
+		const i0values = Object.entries(i0);
+
+		i0values.forEach(([k, t]) => {
+			if (is(t, ClickHouseTable)) {
+				const schema = clickhouseTableConfig(t).schema || 'public';
+				clickhouseSchema[schema] ??= {};
+				clickhouseSchema[schema][k] = t;
+			}
+
+			if (is(t, Relations)) {
+				relations[k] = t;
+			}
+		});
+	}
+
+	return { schema: clickhouseSchema, relations, files };
 };
 
 export const prepareMySqlSchema = async (path: string | string[]) => {
@@ -286,6 +324,8 @@ const getCustomDefaults = <T extends AnyTable<{}>>(
 				tableConfig = mysqlTableConfig(table);
 			} else if (is(table, SQLiteTable)) {
 				tableConfig = sqliteTableConfig(table);
+			} else if (is(table, ClickHouseTable)) {
+				tableConfig = clickhouseTableConfig(table);
 			} else {
 				tableConfig = singlestoreTableConfig(table as SingleStoreTable);
 			}
@@ -377,6 +417,37 @@ export const drizzleForDuckDb = async (
 		customDefaults: [],
 		schema: {},
 		relations: {},
+	};
+};
+
+export const drizzleForClickHouse = async (
+	credentials: ClickHouseCredentials,
+	clickhouseSchema: Record<string, Record<string, AnyClickHouseTable>>,
+	relations: Record<string, Relations>,
+	schemaFiles?: SchemaFile[],
+): Promise<Setup> => {
+	const { connectToClickHouse } = await import('../connections');
+	const { proxy, transactionProxy, database, packageName } = await connectToClickHouse(credentials);
+	const customDefaults = getCustomDefaults(clickhouseSchema);
+
+	const dbUrl = 'url' in credentials
+		? credentials.url
+		: `clickhouse://${credentials.user ?? 'default'}:${credentials.password ?? ''}@${credentials.host}:${
+			credentials.port ?? (credentials.ssl ? 8443 : 8123)
+		}/${credentials.database ?? 'default'}`;
+	const dbHash = createHash('sha256').update(dbUrl).digest('hex');
+
+	return {
+		dbHash,
+		dialect: 'clickhouse',
+		packageName,
+		databaseName: database,
+		proxy,
+		transactionProxy,
+		customDefaults,
+		schema: clickhouseSchema,
+		relations,
+		schemaFiles,
 	};
 };
 
@@ -629,6 +700,8 @@ export const extractRelations = (
 						refSchema = undefined;
 					} else if (is(refTable, SingleStoreTable)) {
 						refSchema = singlestoreTableConfig(refTable).schema;
+					} else if (is(refTable, ClickHouseTable)) {
+						refSchema = clickhouseTableConfig(refTable).schema;
 					} else {
 						throw new Error('unsupported dialect');
 					}

@@ -16,6 +16,7 @@ import { assertV3OutFolder, prepareFilenames } from '../utils/utils-node';
 import { assertConflictOptions, checkDeltaMigrations, checkHandler } from './commands/check';
 import type { Setup } from './commands/studio';
 import { upToDeltaFormat } from './commands/up-delta';
+import { upClickhouseHandler } from './commands/up-clickhouse';
 import { upMssqlHandler } from './commands/up-mssql';
 import { upMysqlHandler } from './commands/up-mysql';
 import { upSinglestoreHandler } from './commands/up-singlestore';
@@ -126,6 +127,9 @@ export const runGenerate = async (
 	if (dialect === 'mysql') {
 		const { handle } = await import('./commands/generate-mysql');
 		return await handle(config, checkResult);
+	} else if (dialect === 'clickhouse') {
+		const { handle } = await import('./commands/generate-clickhouse');
+		return await handle(config, checkResult);
 	} else if (dialect === 'sqlite') {
 		const { handle } = await import('./commands/generate-sqlite');
 		return await handle(config as Parameters<typeof handle>[0], checkResult);
@@ -208,6 +212,18 @@ export const runPush = async (
 
 	if (dialect === 'mysql') {
 		const { handle } = await import('./commands/push-mysql');
+		return await handle(
+			filenames,
+			credentials,
+			verbose,
+			force,
+			filters,
+			explain,
+			migrations,
+			hints,
+		);
+	} else if (dialect === 'clickhouse') {
+		const { handle } = await import('./commands/push-clickhouse');
 		return await handle(
 			filenames,
 			credentials,
@@ -325,7 +341,7 @@ export const runPush = async (
 const optionDialect = string('dialect')
 	.enum(...dialects)
 	.desc(
-		`Database dialect: 'postgresql', 'mysql', 'sqlite', 'turso', 'singlestore', 'duckdb' or 'mssql'`,
+		`Database dialect: 'postgresql', 'mysql', 'sqlite', 'turso', 'singlestore', 'duckdb', 'mssql' or 'clickhouse'`,
 	);
 const optionOut = string().desc("Output folder, 'drizzle' by default");
 const optionConfig = string().desc('Path to drizzle config file');
@@ -462,6 +478,17 @@ export const migrate = command({
 		} else if (dialect === 'mysql') {
 			const { connectToMySQL } = await import('./connections');
 			const { migrate } = await connectToMySQL(credentials);
+			await renderWithTask(
+				new MigrateProgress(),
+				migrate({
+					migrationsFolder: out,
+					migrationsTable: table,
+					migrationsSchema: schema,
+				}),
+			);
+		} else if (dialect === 'clickhouse') {
+			const { connectToClickHouse } = await import('./connections');
+			const { migrate } = await connectToClickHouse(credentials);
 			await renderWithTask(
 				new MigrateProgress(),
 				migrate({
@@ -682,6 +709,8 @@ export const runUp = async (
 		upgraded = await upToDeltaFormat(out, deltaFormats[dialect]);
 	} else if (dialect === 'mysql') {
 		upgraded = upMysqlHandler(out);
+	} else if (dialect === 'clickhouse') {
+		upgraded = upClickhouseHandler(out);
 	} else if (dialect === 'sqlite' || dialect === 'turso') {
 		upgraded = upSqliteHandler(out);
 	} else if (dialect === 'singlestore') {
@@ -864,6 +893,29 @@ export const runPull = async (
 				'mysql',
 				['mysql2', 'bun', '@planetscale/database'],
 				'Failed to connect to or introspect the MySQL database',
+				undefined,
+				{ cause: e },
+			);
+		}
+	} else if (dialect === 'clickhouse') {
+		try {
+			const { connectToClickHouse } = await import('./connections');
+			const db = await connectToClickHouse(credentials);
+			migrate = db.migrate;
+			driverError = {
+				database: 'clickhouse',
+				packages: ['@clickhouse/client'],
+				message: 'Failed to connect to or introspect the ClickHouse database',
+			};
+
+			const { handle: introspectClickhouse } = await import('./commands/pull-clickhouse');
+			manifest = await introspectClickhouse(casing, out, breakpoints, credentials, filters, migrations, init, db);
+		} catch (e) {
+			if (isTypedCliError(e)) throw e;
+			throw new DatabaseDriverCliError(
+				'clickhouse',
+				['@clickhouse/client'],
+				'Failed to connect to or introspect the ClickHouse database',
 				undefined,
 				{ cause: e },
 			);
@@ -1072,6 +1124,8 @@ export const studio = command({
 			preparePgSchema,
 			prepareMySqlSchema,
 			drizzleForMySQL,
+			prepareClickHouseSchema,
+			drizzleForClickHouse,
 			prepareSQLiteSchema,
 			drizzleForSQLite,
 			prepareSingleStoreSchema,
@@ -1126,6 +1180,16 @@ export const studio = command({
 				? await prepareMySqlSchema(schemaPath)
 				: { schema: {}, relations: {}, files: [] };
 			setup = await drizzleForMySQL(
+				credentials,
+				schema,
+				relations,
+				files,
+			);
+		} else if (dialect === 'clickhouse') {
+			const { schema, relations, files } = schemaPath
+				? await prepareClickHouseSchema(schemaPath)
+				: { schema: {}, relations: {}, files: [] };
+			setup = await drizzleForClickHouse(
 				credentials,
 				schema,
 				relations,
@@ -1249,6 +1313,9 @@ export const runExport = async (
 		({ statements, warnings } = await handleExport(config, deltaFormats[dialect]));
 	} else if (dialect === 'mysql') {
 		const { handleExport } = await import('./commands/generate-mysql');
+		({ statements, warnings } = await handleExport(config));
+	} else if (dialect === 'clickhouse') {
+		const { handleExport } = await import('./commands/generate-clickhouse');
 		({ statements, warnings } = await handleExport(config));
 	} else if (dialect === 'sqlite') {
 		const { handleExport } = await import('./commands/generate-sqlite');

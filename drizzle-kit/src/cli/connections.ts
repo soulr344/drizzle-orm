@@ -22,6 +22,7 @@ import type { LibSQLDB } from '../utils';
 import type { DB, Proxy, ProxyParams, SQLiteDB } from '../utils';
 import { normaliseSQLiteUrl } from '../utils/utils-node';
 import { JSONB } from '../utils/when-json-met-bigint';
+import type { ClickHouseCredentials } from './validations/clickhouse';
 import {
 	ConfigConnectionCliError,
 	ConnectionStringDatabaseCliError,
@@ -3125,4 +3126,98 @@ export const connectToTursoRemote = async (
 			? `Please install '@libsql/client' or '@tursodatabase/serverless' for Drizzle Kit to connect to remote turso databases`
 			: `Please install '@libsql/client', '@tursodatabase/database' or '@tursodatabase/serverless' for Drizzle Kit to connect to turso databases`,
 	);
+};
+
+export const connectToClickHouse = async (
+	credentials: ClickHouseCredentials,
+): Promise<{
+	db: DB;
+	packageName: '@clickhouse/client';
+	proxy: Proxy;
+	transactionProxy: TransactionProxy;
+	database: string;
+	migrate: (config: MigrationConfig) => Promise<void | MigratorInitFailResponse>;
+}> => {
+	const { createClient } = await import('@clickhouse/client');
+	const { drizzle } = await import('drizzle-orm/clickhouse');
+	const { migrate } = await import('drizzle-orm/clickhouse/migrator');
+
+	let database: string;
+	let config: { url: string; username?: string; password?: string; database?: string };
+
+	if ('url' in credentials) {
+		const url = new URL(credentials.url);
+		database = url.pathname.replace(/^\//, '') || 'default';
+		config = { url: credentials.url };
+	} else {
+		const ssl = credentials.ssl ?? false;
+		const port = credentials.port ?? (ssl ? 8443 : 8123);
+		database = credentials.database ?? 'default';
+		config = {
+			url: `${ssl ? 'https' : 'http'}://${credentials.host}:${port}`,
+			username: credentials.user,
+			password: credentials.password,
+			database: credentials.database,
+		};
+	}
+
+	const client = createClient(config);
+	const clickhouseDb = drizzle(client);
+
+	const migrateFn = async (migrateConfig: MigrationConfig) => {
+		return migrate(clickhouseDb, migrateConfig);
+	};
+
+	const query: DB['query'] = async <T>(
+		sql: string,
+		params?: any[],
+	): Promise<T[]> => {
+		try {
+			const resultSet = await client.query({
+				query: sql,
+				format: 'JSONEachRow',
+			});
+			return await resultSet.json() as T[];
+		} catch (e) {
+			throw new QueryError(e, sql, params || []);
+		}
+	};
+
+	const proxy: Proxy = async (params: ProxyParams) => {
+		try {
+			const resultSet = await client.query({
+				query: params.sql,
+				format: params.mode === 'array' ? 'JSONCompactEachRow' : 'JSONEachRow',
+			});
+			return await resultSet.json() as any[];
+		} catch (e) {
+			throw new QueryError(e, params.sql, params.params || []);
+		}
+	};
+
+	// ClickHouse has no transactions: queries run one after another.
+	const transactionProxy: TransactionProxy = async (queries) => {
+		const results: (any[] | Error)[] = [];
+		for (const query of queries) {
+			try {
+				const resultSet = await client.query({
+					query: query.sql,
+					format: 'JSONEachRow',
+				});
+				results.push(await resultSet.json() as any[]);
+			} catch (error) {
+				results.push(error as Error);
+			}
+		}
+		return results;
+	};
+
+	return {
+		db: { query },
+		packageName: '@clickhouse/client',
+		proxy,
+		transactionProxy,
+		database,
+		migrate: migrateFn,
+	};
 };

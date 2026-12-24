@@ -8,6 +8,7 @@ import {
 	SchemaFilesNotFoundCliError,
 	UnsupportedSnapshotVersionCliError,
 } from '../cli/errors';
+import { snapshotValidator as clickhouseSnapshotValidator } from '../dialects/clickhouse/snapshot';
 import { snapshotValidator as mssqlValidatorSnapshot } from '../dialects/mssql/snapshot';
 import { snapshotValidator as mysqlSnapshotValidator } from '../dialects/mysql/snapshot';
 import { snapshotValidator as singlestoreSnapshotValidator } from '../dialects/singlestore/snapshot';
@@ -162,6 +163,16 @@ const assertVersion = (
 	return null;
 };
 
+const clickhouseValidator = (snapshot: object): ValidationResult => {
+	const versionError = assertVersion(snapshot, 2);
+	if (versionError) return { status: versionError };
+
+	const { success } = clickhouseSnapshotValidator.parse(snapshot);
+	if (!success) return { status: 'malformed', errors: [] };
+
+	return { status: 'valid' };
+};
+
 const mysqlValidator = (snapshot: object): ValidationResult => {
 	const versionError = assertVersion(snapshot, 6);
 	if (versionError) return { status: versionError };
@@ -242,6 +253,8 @@ export const validatorForDialect = (
 			return sqliteValidator;
 		case 'mysql':
 			return mysqlValidator;
+		case 'clickhouse':
+			return clickhouseValidator;
 		case 'singlestore':
 			return singlestoreValidator;
 		case 'mssql':

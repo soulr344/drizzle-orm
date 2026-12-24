@@ -1,4 +1,5 @@
 import type { TypeOf } from 'zod';
+import type { clickhouseCredentials } from './cli/validations/clickhouse';
 import type { cockroachCredentials } from './cli/validations/cockroach';
 import type { Driver, postgresDriver, sqliteDriver } from './cli/validations/common';
 import type { duckdbCredentials } from './cli/validations/duckdb';
@@ -154,6 +155,7 @@ export interface DialectDriverMap extends Record<Dialect, Driver | 'default'> {
 	mssql: 'default';
 	cockroach: 'default';
 	duckdb: 'default';
+	clickhouse: 'default';
 }
 
 export interface DialectCredentials {
@@ -183,6 +185,7 @@ export interface DialectCredentials {
 	mssql: { default: { dbCredentials: ExclusiveUnion<TypeOf<typeof mssqlCredentials>> } };
 	cockroach: { default: { dbCredentials: ExclusiveUnion<TypeOf<typeof cockroachCredentials>> } };
 	duckdb: { default: { dbCredentials: TypeOf<typeof duckdbCredentials> } };
+	clickhouse: { default: { dbCredentials: TypeOf<typeof clickhouseCredentials> } };
 }
 
 /**

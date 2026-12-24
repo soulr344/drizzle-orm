@@ -10,6 +10,7 @@ export const dialects = [
 	'mssql',
 	'cockroach',
 	'duckdb',
+	'clickhouse',
 ] as const;
 export const dialect = enumType(dialects);
 

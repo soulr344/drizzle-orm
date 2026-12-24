@@ -60,7 +60,9 @@ test('columns of one table', async () => {
 	const catalog = await introspectCatalog(db);
 	const details = await introspectDetails(db, catalog, [{ name: 'posts' }]);
 
-	expect(details.tables).toStrictEqual([{ entityType: 'tables', name: 'posts' }]);
+	expect(details.tables).toStrictEqual([
+		expect.objectContaining({ entityType: 'tables', name: 'posts', engine: 'Memory' }),
+	]);
 	expect(details.columns.map((it) => [it.table, it.name, it.type])).toStrictEqual([
 		['posts', 'id', 'Int32'],
 		['posts', 'author_id', 'Int32'],
@@ -126,7 +128,13 @@ test('no queries for no tables', async () => {
 	const details = await introspectDetails(db, catalog, [{ name: 'missing' }]);
 
 	expect(queries).toStrictEqual([]);
-	expect(details).toStrictEqual({ tables: [], columns: [], notFound: [{ name: 'missing' }] });
+	expect(details).toStrictEqual({
+		tables: [],
+		columns: [],
+		views: [],
+		viewColumns: [],
+		notFound: [{ name: 'missing' }],
+	});
 });
 
 test('names with quotes and backslashes', async () => {
@@ -152,5 +160,9 @@ test('the storage table of a materialized view is not in the catalog', async () 
 	expect(inner).toHaveLength(1);
 
 	const catalog = await introspectCatalog(db);
-	expect(catalog.tables.map((it) => it.name)).toStrictEqual(['events', 'events_mv']);
+	expect(catalog.tables.map((it) => it.name)).toStrictEqual(['events']);
+	expect(catalog.relations.map((it) => [it.name, it.kind])).toStrictEqual([
+		['events', 'table'],
+		['events_mv', 'view'],
+	]);
 });

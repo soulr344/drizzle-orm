@@ -3,16 +3,46 @@ import { create } from '../dialect';
 
 export const createDDL = () =>
 	create({
-		tables: { name: 'string' },
+		tables: {
+			name: 'string',
+			engine: 'string?',
+			engineArgs: 'string[]',
+			orderBy: 'string[]',
+			partitionBy: 'string[]',
+			primaryKey: 'string[]',
+			sampleBy: 'string[]',
+			ttl: 'string?',
+			settings: 'string[]',
+			comment: 'string?',
+		},
 		columns: {
 			table: 'string',
 			name: 'string',
 			type: 'string',
+			default: 'string?',
+			defaultKind: ['materialized', 'alias', 'ephemeral', null],
+			codec: 'string[]',
+			ttl: 'string?',
+		},
+		views: {
+			name: 'string',
+			materialized: 'boolean',
+			definition: 'string',
+			engine: 'string?',
+			engineArgs: 'string[]',
+			to: 'string?',
+			orderBy: 'string[]',
+			partitionBy: 'string[]',
+			primaryKey: 'string[]',
+			sampleBy: 'string[]',
+			ttl: 'string?',
+			settings: 'string[]',
 		},
 	}, {
 		identity: {
 			tables: (r) => JSON.stringify([r.name]),
 			columns: (r) => JSON.stringify([r.table, r.name]),
+			views: (r) => JSON.stringify([r.name]),
 		},
 		edges: {
 			columns: [{ to: 'tables', map: { name: 'table' } }],
@@ -23,94 +53,117 @@ export type ClickhouseDDL = ReturnType<typeof createDDL>;
 
 export type ClickhouseEntities = NonNullable<ClickhouseDDL['$entities']>;
 export type ClickhouseEntity = ClickhouseEntities[keyof ClickhouseEntities];
-
 export type DiffEntities = { [K in keyof ClickhouseEntities]: Alter<ClickhouseEntities[K]> };
 
+export type Table = ClickhouseEntities['tables'];
 export type Column = ClickhouseEntities['columns'];
+export type View = ClickhouseEntities['views'];
 
-export type Table = {
+export type InterimColumn = Column;
+
+export type ViewColumn = {
+	view: string;
 	name: string;
+	type: string;
+};
+
+export type InterimSchema = {
+	tables: Table[];
+	columns: InterimColumn[];
+	views: View[];
+	viewColumns: ViewColumn[];
+};
+
+export type TableFull = Table & {
 	columns: Column[];
 };
 
-export type InterimColumn = Omit<Column, 'primaryKey'>;
+export type SchemaError =
+	| { type: 'table_name_conflict'; name: string }
+	| { type: 'column_name_conflict'; table: string; name: string }
+	| { type: 'view_name_conflict'; name: string };
 
-export interface InterimSchema {
-	tables: ClickhouseEntities['tables'][];
-	columns: InterimColumn[];
-}
+export const makeTable = (
+	input: Pick<Table, 'name'> & Partial<Omit<Table, 'entityType' | 'name'>>,
+): Table => ({
+	entityType: 'tables',
+	name: input.name,
+	engine: input.engine ?? null,
+	engineArgs: input.engineArgs ?? [],
+	orderBy: input.orderBy ?? [],
+	partitionBy: input.partitionBy ?? [],
+	primaryKey: input.primaryKey ?? [],
+	sampleBy: input.sampleBy ?? [],
+	ttl: input.ttl ?? null,
+	settings: input.settings ?? [],
+	comment: input.comment ?? null,
+});
 
-export const tableFromDDL = (
-	table: ClickhouseEntities['tables'],
-	ddl: ClickhouseDDL,
-): Table => {
-	const filter = { table: table.name } as const;
-	const columns = ddl.columns.list(filter);
+export const makeColumn = (
+	input: Pick<Column, 'table' | 'name' | 'type'> & Partial<Omit<Column, 'entityType' | 'table' | 'name' | 'type'>>,
+): Column => ({
+	entityType: 'columns',
+	table: input.table,
+	name: input.name,
+	type: input.type,
+	default: input.default ?? null,
+	defaultKind: input.defaultKind ?? null,
+	codec: input.codec ?? [],
+	ttl: input.ttl ?? null,
+});
+
+export const makeView = (
+	input: Pick<View, 'name' | 'definition'> & Partial<Omit<View, 'entityType' | 'name' | 'definition'>>,
+): View => ({
+	entityType: 'views',
+	name: input.name,
+	materialized: input.materialized ?? false,
+	definition: input.definition,
+	engine: input.engine ?? null,
+	engineArgs: input.engineArgs ?? [],
+	to: input.to ?? null,
+	orderBy: input.orderBy ?? [],
+	partitionBy: input.partitionBy ?? [],
+	primaryKey: input.primaryKey ?? [],
+	sampleBy: input.sampleBy ?? [],
+	ttl: input.ttl ?? null,
+	settings: input.settings ?? [],
+});
+
+export const fullTableFromDDL = (table: Table, ddl: ClickhouseDDL): TableFull => {
 	return {
 		...table,
-		columns,
+		columns: ddl.columns.list({ table: table.name }),
 	};
 };
 
-interface TableDuplicate {
-	type: 'table_name_duplicate';
-	name: string;
-}
-interface ColumnDuplicate {
-	type: 'column_name_duplicate';
-	table: string;
-	name: string;
-}
-
-export type SchemaError =
-	| TableDuplicate
-	| ColumnDuplicate;
-
-interface PolicyNotLinked {
-	type: 'policy_not_linked';
-	policy: string;
-}
-export type SchemaWarning = PolicyNotLinked;
-
-export const fromEntities = (entities: ClickhouseEntity[]) => {
-	const ddl = createDDL();
-	for (const it of entities) {
-		ddl.entities.push(it);
-	}
-
-	return ddl;
-};
+export const tableFromDDL = (table: Table, ddl: ClickhouseDDL) => fullTableFromDDL(table, ddl);
 
 export const interimToDDL = (
-	schema: InterimSchema,
+	interim: InterimSchema,
+	_mode?: 'pull',
 ): { ddl: ClickhouseDDL; errors: SchemaError[] } => {
-	const ddl = createDDL();
 	const errors: SchemaError[] = [];
+	const ddl = createDDL();
 
-	for (const it of schema.tables) {
-		const res = ddl.tables.push(it);
+	for (const table of interim.tables) {
+		const res = ddl.tables.push(table);
 		if (res.status === 'CONFLICT') {
-			errors.push({
-				type: 'table_name_duplicate',
-				name: it.name,
-			});
+			errors.push({ type: 'table_name_conflict', name: table.name });
 		}
 	}
 
-	for (const column of schema.columns) {
+	for (const column of interim.columns) {
 		const res = ddl.columns.push(column);
 		if (res.status === 'CONFLICT') {
-			errors.push({
-				type: 'column_name_duplicate',
-				table: column.table,
-				name: column.name,
-			});
+			errors.push({ type: 'column_name_conflict', table: column.table, name: column.name });
 		}
 	}
 
-	for (const it of ddl.entities.list()) {
-		if (!ddl.entities.validate(it)) {
-			throw new Error(`Invalid entity: ${JSON.stringify(it)}`);
+	for (const view of interim.views) {
+		const res = ddl.views.push(view);
+		if (res.status === 'CONFLICT') {
+			errors.push({ type: 'view_name_conflict', name: view.name });
 		}
 	}
 

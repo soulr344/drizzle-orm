@@ -16,6 +16,12 @@ import {
 	UnsupportedCommandCliError,
 } from '../errors';
 import { type Hint, HintsHandler } from '../hints';
+import type { ClickHouseCredentials } from '../validations/clickhouse';
+import {
+	clickhouseCredentials,
+	printConfigConnectionIssues as printIssuesClickHouse,
+	warnOnConflictingCredentials as warnOnConflictingCredentialsClickHouse,
+} from '../validations/clickhouse';
 import type { CockroachCredentials } from '../validations/cockroach';
 import {
 	cockroachCredentials,
@@ -278,6 +284,10 @@ export const preparePushConfig = async (
 			dialect: 'cockroach';
 			credentials: CockroachCredentials;
 		}
+		| {
+			dialect: 'clickhouse';
+			credentials: ClickHouseCredentials;
+		}
 	) & {
 		verbose: boolean;
 		force: boolean;
@@ -459,6 +469,25 @@ export const preparePushConfig = async (
 		printCockroachIssues(config);
 	}
 
+	if (config.dialect === 'clickhouse') {
+		warnOnConflictingCredentialsClickHouse(config);
+		const parsed = clickhouseCredentials.safeParse(config);
+		if (parsed.success) {
+			return {
+				dialect: 'clickhouse',
+				verbose: config.verbose ?? false,
+				force: (options.force as boolean) ?? false,
+				credentials: parsed.data,
+				filters,
+				explain: (options.explain as boolean) ?? false,
+				hints,
+				migrations: config.migrations,
+				filenames: schemaFiles,
+			};
+		}
+		printIssuesClickHouse(config);
+	}
+
 	if (config.dialect === 'duckdb') {
 		throw new UnsupportedCommandCliError('push', error(`You can't use 'push' command with DuckDb dialect`), {
 			dialect: 'DuckDb',
@@ -500,6 +529,10 @@ export const preparePullConfig = async (
 		| {
 			dialect: 'cockroach';
 			credentials: CockroachCredentials;
+		}
+		| {
+			dialect: 'clickhouse';
+			credentials: ClickHouseCredentials;
 		}
 	) & {
 		out: string;
@@ -666,6 +699,24 @@ export const preparePullConfig = async (
 		printCockroachIssues(config);
 	}
 
+	if (dialect === 'clickhouse') {
+		warnOnConflictingCredentialsClickHouse(config);
+		const parsed = clickhouseCredentials.safeParse(config);
+		if (parsed.success) {
+			return {
+				dialect,
+				out: config.out,
+				breakpoints: config.breakpoints,
+				casing: config.casing,
+				credentials: parsed.data,
+				filters,
+				init: !!options.init,
+				migrations,
+			};
+		}
+		printIssuesClickHouse(config);
+	}
+
 	if (dialect === 'duckdb') {
 		throw new UnsupportedCommandCliError('pull', error(`You can't use 'pull' command with DuckDb dialect`), {
 			dialect: 'DuckDb',
@@ -787,6 +838,23 @@ export const prepareStudioConfig = async (options: Record<string, unknown>) => {
 		const parsed = cockroachCredentials.safeParse(flattened);
 		if (!parsed.success) {
 			printCockroachIssues(flattened as Record<string, unknown>);
+			process.exit(1);
+		}
+		const credentials = parsed.data;
+		return {
+			dialect,
+			schema,
+			host,
+			port,
+			credentials,
+		};
+	}
+
+	if (dialect === 'clickhouse') {
+		warnOnConflictingCredentialsClickHouse(flattened as Record<string, unknown>);
+		const parsed = clickhouseCredentials.safeParse(flattened);
+		if (!parsed.success) {
+			printIssuesClickHouse(flattened as Record<string, unknown>);
 			process.exit(1);
 		}
 		const credentials = parsed.data;
@@ -943,6 +1011,22 @@ export const prepareMigrateConfig = async (configPath: string | undefined) => {
 		const parsed = cockroachCredentials.safeParse(flattened);
 		if (!parsed.success) {
 			return printCockroachIssues(flattened as Record<string, unknown>);
+		}
+		const credentials = parsed.data;
+		return {
+			dialect,
+			out,
+			credentials,
+			schema,
+			table,
+		};
+	}
+
+	if (dialect === 'clickhouse') {
+		warnOnConflictingCredentialsClickHouse(flattened as Record<string, unknown>);
+		const parsed = clickhouseCredentials.safeParse(flattened);
+		if (!parsed.success) {
+			return printIssuesClickHouse(flattened as Record<string, unknown>);
 		}
 		const credentials = parsed.data;
 		return {

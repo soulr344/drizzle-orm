@@ -211,7 +211,41 @@ drizzle/
 
 The migrator keeps track of applied migrations in a `__drizzle_migrations` MergeTree table and upgrades tables created by older Drizzle ClickHouse versions automatically. ClickHouse has no transactions, so migration statements apply one by one.
 
-`drizzle-kit` support for ClickHouse is still in progress in v1 - only parts of it (introspection and studio groundwork) exist so far, so `drizzle-kit generate`, `push`, `pull` and `migrate` are not available for ClickHouse yet.
+### drizzle-kit
+
+`drizzle-kit` supports ClickHouse for `generate`, `migrate`, `push`, `pull` (`introspect`), `check`, `export`, `up` and `studio`:
+
+```typescript
+// drizzle.config.ts
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  dialect: 'clickhouse',
+  schema: './src/schema.ts',
+  out: './drizzle',
+  dbCredentials: {
+    url: 'http://localhost:8123',
+  },
+});
+```
+
+`dbCredentials` accepts `{ url }` or `{ host, port?, user?, password?, database?, ssl? }`.
+
+```bash
+npx drizzle-kit generate   # write a migration and snapshot from the schema
+npx drizzle-kit migrate    # apply pending migrations
+npx drizzle-kit push       # sync the database directly with the schema
+npx drizzle-kit pull       # introspect the database into schema.ts / relations.ts
+npx drizzle-kit check      # validate the migrations folder
+npx drizzle-kit up         # upgrade an older (0.x / v1 snapshot format) migration folder
+npx drizzle-kit export     # print the schema DDL
+```
+
+`generate` and the snapshots cover tables, columns, defaults, codecs, TTLs, engines, keys, settings, comments, views and materialized views. `push` compares expressions through ClickHouse itself, so expression rewrites (for example `id+1` to `plus(id, 1)`) do not cause spurious changes.
+
+ClickHouse cannot alter every table property in place. Changing a table's `engine`, `partitionBy`, `primaryKey`, `orderBy` or `sampleBy` in `push` produces a warning comment instead of an `ALTER` - recreate the table manually when that change is required. Settings, table TTL, table comment and columns (add, drop, rename, modify) are altered in place. View definition changes are detected by `generate` but ignored by `push`, because ClickHouse normalizes stored view SQL.
+
+Tables and views with an explicit ClickHouse database (`schema`) are skipped by `drizzle-kit`, which works against the database configured in `dbCredentials` (or in the connection URL).
 
 ## Limitations
 
@@ -222,4 +256,6 @@ The migrator keeps track of applied migrations in a `__drizzle_migrations` Merge
 - **No relational queries (`db.query.*`) yet.**
 - **No `LATERAL` joins, index hints or `FOR UPDATE`.**
 - **No CTEs (`$with`/`with`) yet.**
-- `drizzle-kit` ClickHouse support is still in progress in v1: `generate`, `push`, `pull`, `migrate` and `export` are not available yet.
+- **Column comments and data-skipping indexes are not represented** in the schema or `drizzle-kit`.
+- `drizzle-kit` works with the connection's database (one ClickHouse database per config); schema-qualified tables and views are skipped.
+- `drizzle-kit push` cannot alter table engines, partition/sort/primary/sample keys in place; see [drizzle-kit](#drizzle-kit).

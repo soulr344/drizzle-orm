@@ -2,8 +2,9 @@ import chalk from 'chalk';
 import { Prompt, render, SelectState, TaskView } from 'hanji';
 import { stripAnsi } from 'hanji/utils';
 import { inspect } from 'node:util';
-import type {
-	SchemaError as CockroachSchemaError,
+import type { SchemaError as ClickhouseSchemaError } from '../dialects/clickhouse/ddl';
+import type { JsonStatement as StatementClickhouse } from '../dialects/clickhouse/statements';
+import type { SchemaError as CockroachSchemaError,
 	SchemaWarning as CockroachSchemaWarning,
 } from '../dialects/cockroach/ddl';
 import type { JsonStatement as StatementCockroach } from '../dialects/cockroach/statements';
@@ -149,9 +150,23 @@ function formatOptionChanges(
 }
 
 export const explain = (
-	dialect: 'postgres' | 'mysql' | 'sqlite' | 'singlestore' | 'mssql' | 'common' | 'cockroach',
+	dialect:
+		| 'postgres'
+		| 'mysql'
+		| 'sqlite'
+		| 'singlestore'
+		| 'mssql'
+		| 'common'
+		| 'cockroach'
+		| 'clickhouse',
 	grouped: {
-		jsonStatement: StatementPostgres | StatementSqlite | StatementMysql | StatementMssql | StatementCockroach;
+		jsonStatement:
+			| StatementPostgres
+			| StatementSqlite
+			| StatementMysql
+			| StatementMssql
+			| StatementCockroach
+			| StatementClickhouse;
 		sqlStatements: string[];
 	}[],
 	hints: { hint: string; statement?: string }[],
@@ -169,6 +184,8 @@ export const explain = (
 			? mssqlExplain(jsonStatement as StatementMssql)
 			: dialect === 'cockroach'
 			? cockroachExplain(jsonStatement as StatementCockroach)
+			: dialect === 'clickhouse'
+			? clickhouseExplain(jsonStatement as StatementClickhouse)
 			: null;
 
 		if (res) {
@@ -518,6 +535,72 @@ export const cockroachExplain = (st: StatementCockroach) => {
 
 	if (title) return { title, cause };
 
+	return null;
+};
+
+export const clickhouseExplain = (
+	st: StatementClickhouse,
+) => {
+	let title = '';
+	let cause = '';
+
+	if (st.type === 'alter_column') {
+		const r = st.diff.$right;
+		const d = st.diff;
+		const key = `${st.origin.table}.${st.origin.column}${st.origin.column !== r.name ? ` -> ${r.name}` : ''}`;
+		title += `${key} column changed:\n`;
+		if (d.type) cause += `│ type: ${d.type.from} -> ${d.type.to}\n`;
+		if (d.defaultKind) cause += `│ defaultKind: ${d.defaultKind.from} -> ${d.defaultKind.to}\n`;
+		if (d.default) cause += `│ default: ${d.default.from} -> ${d.default.to}\n`;
+		if (d.codec) cause += `│ codec: ${JSON.stringify(d.codec.from)} -> ${JSON.stringify(d.codec.to)}\n`;
+		if (d.ttl) cause += `│ ttl: ${d.ttl.from} -> ${d.ttl.to}\n`;
+	}
+
+	if (st.type === 'alter_table') {
+		const d = st.diff;
+		const key = `${st.table.name}`;
+		title += `${key} table changed:\n`;
+		if (d.engine) cause += `│ engine: ${d.engine.from} -> ${d.engine.to}\n`;
+		if (d.engineArgs) {
+			cause += `│ engineArgs: ${JSON.stringify(d.engineArgs.from)} -> ${JSON.stringify(d.engineArgs.to)}\n`;
+		}
+		if (d.orderBy) cause += `│ orderBy: ${JSON.stringify(d.orderBy.from)} -> ${JSON.stringify(d.orderBy.to)}\n`;
+		if (d.partitionBy) {
+			cause += `│ partitionBy: ${JSON.stringify(d.partitionBy.from)} -> ${JSON.stringify(d.partitionBy.to)}\n`;
+		}
+		if (d.primaryKey) {
+			cause += `│ primaryKey: ${JSON.stringify(d.primaryKey.from)} -> ${JSON.stringify(d.primaryKey.to)}\n`;
+		}
+		if (d.sampleBy) cause += `│ sampleBy: ${JSON.stringify(d.sampleBy.from)} -> ${JSON.stringify(d.sampleBy.to)}\n`;
+		if (d.ttl) cause += `│ ttl: ${d.ttl.from} -> ${d.ttl.to}\n`;
+		if (d.settings) {
+			cause += `│ settings: ${JSON.stringify(d.settings.from)} -> ${JSON.stringify(d.settings.to)}\n`;
+		}
+		if (d.comment) cause += `│ comment: ${d.comment.from} -> ${d.comment.to}\n`;
+	}
+
+	if (st.type === 'alter_view') {
+		const { diff, view } = st;
+		title += `${view.name} view changed:\n`;
+		if (diff.materialized) cause += `│ materialized: ${diff.materialized.from} -> ${diff.materialized.to}\n`;
+		if (diff.definition) cause += `│ definition: ${diff.definition.from} -> ${diff.definition.to}\n`;
+		if (diff.engine) cause += `│ engine: ${diff.engine.from} -> ${diff.engine.to}\n`;
+		if (diff.orderBy) cause += `│ orderBy: ${JSON.stringify(diff.orderBy.from)} -> ${JSON.stringify(diff.orderBy.to)}\n`;
+		if (diff.partitionBy) {
+			cause += `│ partitionBy: ${JSON.stringify(diff.partitionBy.from)} -> ${JSON.stringify(diff.partitionBy.to)}\n`;
+		}
+		if (diff.primaryKey) {
+			cause += `│ primaryKey: ${JSON.stringify(diff.primaryKey.from)} -> ${JSON.stringify(diff.primaryKey.to)}\n`;
+		}
+		if (diff.sampleBy) cause += `│ sampleBy: ${JSON.stringify(diff.sampleBy.from)} -> ${JSON.stringify(diff.sampleBy.to)}\n`;
+		if (diff.ttl) cause += `│ ttl: ${diff.ttl.from} -> ${diff.ttl.to}\n`;
+		if (diff.settings) {
+			cause += `│ settings: ${JSON.stringify(diff.settings.from)} -> ${JSON.stringify(diff.settings.to)}\n`;
+		}
+		if (diff.to) cause += `│ to: ${diff.to.from} -> ${diff.to.to}\n`;
+	}
+
+	if (title) return { title, cause };
 	return null;
 };
 
@@ -877,7 +960,14 @@ export const sqliteExplain = (
 
 export const explainJsonOutput = (
 	dialect: string,
-	statements: (StatementPostgres | StatementSqlite | StatementMysql | StatementMssql | StatementCockroach)[],
+	statements: (
+		| StatementPostgres
+		| StatementSqlite
+		| StatementMysql
+		| StatementMssql
+		| StatementCockroach
+		| StatementClickhouse
+	)[],
 	hints: { hint: string; statement?: string }[],
 ) => {
 	return {
@@ -1178,6 +1268,35 @@ export const cockroachSchemaError = (error: CockroachSchemaError): string => {
 		const roleName = chalk.underline.blue(`"${name}"`);
 		return withStyle.errorWarning(
 			`There's a duplicate role name ${roleName}`,
+		);
+	}
+
+	assertUnreachable(error);
+};
+
+export const clickhouseSchemaError = (error: ClickhouseSchemaError): string => {
+	if (error.type === 'column_name_conflict') {
+		const { name, table } = error;
+		const tableName = chalk.underline.blue(`\`${table}\``);
+		const columnName = chalk.underline.blue(`\`${name}\``);
+		return withStyle.errorWarning(
+			`There's a duplicate column name ${columnName} in ${tableName} table`,
+		);
+	}
+
+	if (error.type === 'table_name_conflict') {
+		const { name: table } = error;
+		const tableName = chalk.underline.blue(`\`${table}\``);
+		return withStyle.errorWarning(
+			`There's a duplicate table name ${tableName}`,
+		);
+	}
+
+	if (error.type === 'view_name_conflict') {
+		const { name } = error;
+		const viewName = chalk.underline.blue(`\`${name}\``);
+		return withStyle.errorWarning(
+			`There's a duplicate view name ${viewName}`,
 		);
 	}
 

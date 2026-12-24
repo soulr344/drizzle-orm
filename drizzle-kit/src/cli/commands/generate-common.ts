@@ -3,6 +3,7 @@ import fs from 'fs';
 import { render } from 'hanji';
 import path, { join } from 'path';
 import type { CockroachSnapshot } from '../../dialects/cockroach/snapshot';
+import type { ClickhouseSnapshot } from '../../dialects/clickhouse/snapshot';
 import type { MssqlSnapshot } from '../../dialects/mssql/snapshot';
 import type { MysqlSnapshot } from '../../dialects/mysql/snapshot';
 import type { PostgresSnapshot } from '../../dialects/postgres/snapshot';
@@ -23,6 +24,7 @@ type WriteResultConfigBase = {
 		| MssqlSnapshot
 		| CockroachSnapshot
 		| SingleStoreSnapshot
+		| ClickhouseSnapshot
 		| DeltaSnapshot<unknown, string, string>;
 	sqlStatements: string[];
 	// Set when the migration has statements that can't run inside a transaction block, such as postgres CONCURRENTLY.

@@ -15,6 +15,7 @@ import {
 	type PgSchema,
 	type PgView,
 } from 'drizzle-orm/pg-core';
+import { getViewConfig as clickhouseViewConfig, type ClickHouseView } from 'drizzle-orm/clickhouse-core';
 import { getViewConfig as sqliteViewConfig, type SQLiteView } from 'drizzle-orm/sqlite-core';
 import type { Schema, Table } from './pull-utils';
 import type { EntityKey } from './utils';
@@ -105,6 +106,18 @@ export const extractSqliteExisting = (
 	const existingViews = views.map((x) => sqliteViewConfig(x)).filter((x) => x.isExisting).map<Table>((x) => ({
 		type: 'table',
 		schema: x.schema ?? 'public',
+		name: x.name,
+	}));
+
+	return [...existingViews];
+};
+
+export const extractClickhouseExisting = (
+	views: ClickHouseView[],
+): Table[] => {
+	const existingViews = views.map((x) => clickhouseViewConfig(x)).filter((x) => x.isExisting).map<Table>((x) => ({
+		type: 'table',
+		schema: false,
 		name: x.name,
 	}));
 
